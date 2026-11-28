@@ -308,6 +308,12 @@ export interface PlatformDefinition {
    * line break. Left unset on sites whose own Enter already sends.
    */
   readonly enterToSend?: boolean;
+  /**
+   * Single-message character cap enforced by the composer. `null` when the
+   * host does not declare or need a hard cap. The engine uses this only to
+   * plan oversized virtual-file payloads, never to split ordinary typing.
+   */
+  readonly composerTextLimit?: number;
 }
 
 /**
@@ -1003,6 +1009,9 @@ export const PLATFORMS = {
      * send intent and keep `Shift+Enter` for line breaks.
      */
     enterToSend: true,
+    // Measured on the live composer: a 50,000-character `insertText` stayed,
+    // while 50,001 characters was rejected as over the input limit.
+    composerTextLimit: 50000,
     /*
      * Yuanbao wraps its new chat control in a `div[role="button"]` and only
      * names it through `aria-label`, so the shared `button[aria-label*=...]`

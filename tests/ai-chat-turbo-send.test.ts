@@ -22,6 +22,8 @@ interface FixtureOptions {
   hasFiles?: boolean;
   hasConversionOffer?: boolean;
   virtualFileEnabled?: boolean;
+  preparedParts?: readonly string[];
+  refused?: boolean;
 }
 
 interface SendFixture {
@@ -30,6 +32,8 @@ interface SendFixture {
   state: EngineState;
   utils: SendInterceptUtils;
   fuseAndSubmit: ReturnType<typeof vi.fn<(input: HTMLElement) => boolean>>;
+  writeNextPart: ReturnType<typeof vi.fn<(input: HTMLElement, text: string, index: number) => boolean>>;
+  finishSendSequence: ReturnType<typeof vi.fn>;
   resumeObservers: ReturnType<typeof vi.fn<() => void>>;
   dismissConversionOffer: ReturnType<typeof vi.fn<() => void>>;
   clickSendButton(): MouseEvent;
@@ -64,6 +68,7 @@ function createComposer(
       width: 0,
     }),
     insertTextAtomic: () => {},
+    isStopControl: () => false,
   };
   return { composer, findSendControl, triggerSendButton };
 }
@@ -93,13 +98,38 @@ function createFixture(options: FixtureOptions = {}): SendFixture {
   const fuseAndSubmit = vi.fn<(input: HTMLElement) => boolean>(() => true);
   const resumeObservers = vi.fn<() => void>();
   const dismissConversionOffer = vi.fn<() => void>();
+  const writeNextPart = vi.fn<
+    (input: HTMLElement, text: string, index: number) => boolean
+  >(() => true);
+  const finishSendSequence = vi.fn();
+  let sentCountValue = 0;
 
   const utils = createSendInterceptUtils({
     currentPlatform: platform,
     composer,
     state,
     isEngineDormant: () => false,
-    fuseAndSubmit,
+    prepareSend: (inputElement) => {
+      fuseAndSubmit(inputElement);
+      if (options.refused) {
+        return { kind: "refused", notice: "too long" } as const;
+      }
+      const parts = options.preparedParts;
+      if (parts && parts.length > 0) {
+        return { kind: "ready", parts } as const;
+      }
+      return { kind: "plain" } as const;
+    },
+    writeNextPart,
+    sentCount: () => sentCountValue,
+    waitForPartSent: (_token, _timeoutMs, done) => {
+      const timer = setTimeout(() => {
+        sentCountValue++;
+        done(true);
+      }, 100);
+      return () => clearTimeout(timer);
+    },
+    finishSendSequence,
     resumeObservers,
     hasActiveFiles: () => options.hasFiles === true,
     hasConversionOffer: () => options.hasConversionOffer === true,
@@ -172,6 +202,8 @@ function createFixture(options: FixtureOptions = {}): SendFixture {
     state,
     utils,
     fuseAndSubmit,
+    writeNextPart,
+    finishSendSequence,
     resumeObservers,
     dismissConversionOffer,
     clickSendButton,
@@ -382,6 +414,28 @@ describe("send intercept", () => {
     expect(fixture.fuseAndSubmit).not.toHaveBeenCalled();
   });
 
+  it("sends a paragraph break over an empty composer when files wait", () => {
+    const fixture = createFixture({ hasFiles: true });
+    (fixture.input as HTMLTextAreaElement).value = "";
+
+    const event = fixture.type({ inputType: "insertParagraph" });
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(fixture.fuseAndSubmit).toHaveBeenCalledWith(fixture.input);
+    vi.advanceTimersByTime(50);
+    expect(fixture.composer.triggerSendButton).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a paragraph break over an empty composer without files", () => {
+    const fixture = createFixture();
+    (fixture.input as HTMLTextAreaElement).value = "";
+
+    const event = fixture.type({ inputType: "insertParagraph" });
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(fixture.fuseAndSubmit).not.toHaveBeenCalled();
+  });
+
   it("treats a contenteditable holding only a <br> as empty", () => {
     const editor = document.createElement("div");
     editor.contentEditable = "true";
@@ -499,5 +553,59 @@ describe("send intercept", () => {
 
     expect(fixture.dismissConversionOffer).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(false);
+  });
+
+  it("sends oversized content as consecutive parts", () => {
+    const fixture = createFixture({
+      hasFiles: true,
+      preparedParts: ["part one", "part two"],
+    });
+
+    fixture.press({ key: "Enter" });
+    vi.advanceTimersByTime(5000);
+
+    expect(fixture.writeNextPart).toHaveBeenCalledWith(
+      fixture.input,
+      "part two",
+      1,
+    );
+    expect(fixture.finishSendSequence).toHaveBeenCalledWith(2, 2);
+    // One resume at sequence start, one after the follow-up part is written,
+    // and one from the final cleanup: each part keeps the observers live so
+    // the tracker can see its user turn.
+    expect(fixture.resumeObservers).toHaveBeenCalledTimes(3);
+    expect(fixture.isSubmitting()).toBe(false);
+  });
+
+  it("does not send when the payload is refused", () => {
+    const fixture = createFixture({ hasFiles: true, refused: true });
+
+    const event = fixture.press({ key: "Enter" });
+    vi.advanceTimersByTime(500);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(fixture.composer.triggerSendButton).not.toHaveBeenCalled();
+    expect(fixture.finishSendSequence).not.toHaveBeenCalled();
+    expect(fixture.isSubmitting()).toBe(false);
+  });
+
+  it("stops a part sequence when the composer is no longer owned", () => {
+    const fixture = createFixture({
+      hasFiles: true,
+      preparedParts: ["part one", "part two"],
+    });
+    // The virtual-file layer clears its sequence on navigation, so the next
+    // write is a no-op; the loop must not click send on the new page.
+    fixture.writeNextPart.mockReturnValue(false);
+
+    fixture.press({ key: "Enter" });
+    vi.advanceTimersByTime(5000);
+
+    expect(fixture.writeNextPart).toHaveBeenCalledTimes(1);
+    expect(fixture.composer.triggerSendButton).toHaveBeenCalledTimes(1);
+    expect(fixture.finishSendSequence).toHaveBeenCalledWith(1, 2);
+    // Sequence-start resume and the final cleanup resume only.
+    expect(fixture.resumeObservers).toHaveBeenCalledTimes(2);
+    expect(fixture.isSubmitting()).toBe(false);
   });
 });

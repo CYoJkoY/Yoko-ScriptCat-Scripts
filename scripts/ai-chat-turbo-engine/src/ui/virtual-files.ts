@@ -1,12 +1,10 @@
-import {
-  CODE_FENCE,
-  COMPOSER_VISUAL_MAX_DEPTH,
-  VF_TOKEN_END,
-  VF_TOKEN_START,
-  VIRTUAL_FILE_THRESHOLD,
-} from "../config";
+import { COMPOSER_VISUAL_MAX_DEPTH, VIRTUAL_FILE_THRESHOLD } from "../config";
 import type { ComposerUtils } from "../core/composer";
 import { reportRecoverableError } from "../core/diagnostics";
+import {
+  buildFusedPrompt,
+  planSendParts,
+} from "../core/send-plan";
 import { fastCountLines } from "../core/text";
 import type { EngineState } from "../state";
 import type { ElementFactory } from "./code-blocks";
@@ -29,6 +27,7 @@ export interface VirtualFileDeps {
   composer: ComposerUtils;
   state: EngineState;
   isEngineDormant: () => boolean;
+  composerTextLimit: number | null;
   updateHudDashboard: () => void;
   suspendObservers: () => void;
 }
@@ -47,11 +46,52 @@ export interface VirtualFileUtils {
   hasConversionOffer(): boolean;
   /** Retire the conversion offer because the message is being sent. */
   dismissConversionOffer(): void;
+  /** True while the tray is mounted anywhere in the page. */
+  isTrayVisible(): boolean;
+  /** Drop pending files and the tray once the message has been sent. */
+  handleMessageSent(): void;
+  /**
+   * Second paste net: catch a paste the browser already turned into an
+   * `input` command, so it never reaches the host's own text handling.
+   */
+  handleBeforeInputPaste(event: InputEvent): void;
   handlePasteIntercept(event: ClipboardEvent): void;
-  fuseAndSubmit(inputElement: HTMLElement): boolean;
+  fuseAndSubmit(
+    inputElement: HTMLElement,
+  ):
+    | { kind: "plain" }
+    | { kind: "refused"; notice: string }
+    | { kind: "ready"; parts: readonly string[] };
+  /**
+   * Write the next part of an in-flight multi-part send. Returns false when
+   * the sequence was already cleared (navigation, refusal, or a finished
+   * send), so the caller must not click send on a composer it no longer owns.
+   */
+  writeNextPart(
+    input: HTMLElement,
+    text: string,
+    index: number,
+  ): boolean;
+  finishSendSequence(sent: number, total: number): void;
 }
 
 const VF_TRAY_SYNC_INTERVAL = 90; // ms
+
+/**
+ * Editable surfaces whose paste is taken over. Yuanbao wraps its Quill editor
+ * in `rich-textarea`, and current hosts all land on one of these.
+ */
+const COMPOSER_EDITABLE_SELECTOR =
+  'rich-textarea, textarea, [contenteditable="true"], [role="textbox"]';
+
+/**
+ * `beforeinput` commands that carry pasted text. Chrome fires
+ * `insertFromPaste` for Ctrl+V and for the "paste as plain text" variant.
+ */
+const PASTE_INPUT_TYPES = new Set([
+  "insertFromPaste",
+  "insertFromPasteAsQuotation",
+]);
 
 export function createVirtualFileUtils(
   deps: VirtualFileDeps,
@@ -64,6 +104,7 @@ export function createVirtualFileUtils(
     isEngineDormant,
     updateHudDashboard,
     suspendObservers,
+  composerTextLimit,
   } = deps;
 
   let activeVirtualFiles: VirtualFileItem[] = [];
@@ -82,6 +123,8 @@ export function createVirtualFileUtils(
   let virtualFileTraySyncLastTs = 0;
   let virtualFileTrayLastSignature = "";
   let virtualFileTrayCachedInput: HTMLElement | null = null;
+  let trayNotice: string | null = null;
+  let sendSequence: { parts: readonly string[]; sent: number } | null = null;
 
   interface LegacyClipboardData {
     getData(type: string): string;
@@ -624,11 +667,7 @@ export function createVirtualFileUtils(
                 {
                   className: "ai-turbo-vf-heading-hint",
                 },
-                [
-                  activeVirtualFiles.length
-                    ? "发送时作为上下文附加"
-                    : "输入框里有长文本",
-                ],
+                [trayHintText()],
               ),
               el(
                 "button",
@@ -815,6 +854,21 @@ export function createVirtualFileUtils(
     };
   }
 
+  function trayHintText(): string {
+    if (trayNotice) return trayNotice;
+    if (!activeVirtualFiles.length) return "输入框里有长文本";
+    if (composerTextLimit === null) return "发送时作为上下文附加";
+    const plan = planSendParts(
+      buildFusedPrompt("", activeVirtualFiles),
+      composerTextLimit,
+    );
+    if (plan.refused) return "超出单条上限，请拆分后发送";
+    if (plan.parts.length > 1) {
+      return `超出单条上限，将分 ${plan.parts.length} 段发送`;
+    }
+    return "发送时作为上下文附加";
+  }
+
   function handlePasteIntercept(event: ClipboardEvent): void {
     if (isEngineDormant()) return;
     if (!state.virtualFileEnabled) return;
@@ -822,9 +876,7 @@ export function createVirtualFileUtils(
     const target = event.target;
     if (
       !(target instanceof Element) ||
-      !target.closest(
-        'rich-textarea, textarea, [contenteditable="true"], [role="textbox"]',
-      )
+      !target.closest(COMPOSER_EDITABLE_SELECTOR)
     ) {
       return;
     }
@@ -840,29 +892,65 @@ export function createVirtualFileUtils(
     event.preventDefault();
     event.stopImmediatePropagation();
 
-    const byteSize = new Blob([pastedText]).size;
-    const kbSize = (byteSize / 1024).toFixed(1);
-    const lineCount = fastCountLines(pastedText);
-    const vfId = `vf_${Date.now()}`;
-    const fileName = `pasted_text_${kbSize}kb.txt`;
+    acceptPastedText(pastedText);
+  }
 
-    activeVirtualFiles.push({
-      id: vfId,
-      name: fileName,
-      size: byteSize,
-      charCount: pastedText.length,
-      lineCount,
-      content: pastedText,
-      timestamp: Date.now(),
-    });
+  /**
+   * Second net for a paste that already reached the editor as an `input`
+   * command. The `paste` handler is registered at document-start and normally
+   * wins, but a host that swallows `paste` still emits `beforeinput`; taking
+   * the text here keeps it out of the composer so the site never sees a long
+   * body it would either reject with a length warning or wrap into a file of
+   * its own.
+   */
+  function handleBeforeInputPaste(event: InputEvent): void {
+    if (isEngineDormant()) return;
+    if (!state.virtualFileEnabled) return;
+    if (!PASTE_INPUT_TYPES.has(event.inputType)) return;
 
+    const target = event.target;
+    if (
+      !(target instanceof Element) ||
+      !target.closest(COMPOSER_EDITABLE_SELECTOR)
+    ) {
+      return;
+    }
+
+    const pastedText = readInputEventText(event);
+    if (pastedText.length < VIRTUAL_FILE_THRESHOLD) return;
+
+    event.preventDefault();
+    event.stopImmediatePropagation();
+
+    acceptPastedText(pastedText);
+  }
+
+  /**
+   * `beforeinput` carries the payload on `dataTransfer` for a real paste. The
+   * `data` string is the documented fallback when a synthetic event only sets
+   * that field.
+   */
+  function readInputEventText(event: InputEvent): string {
+    const transfer = event.dataTransfer;
+    if (transfer) {
+      const text = transfer.getData("text/plain");
+      if (text) return text;
+    }
+    return typeof event.data === "string" ? event.data : "";
+  }
+
+  /** Park a long pasted body in the tray instead of the composer. */
+  function acceptPastedText(pastedText: string): void {
+    activeVirtualFiles.push(buildVirtualFile(pastedText, "pasted_text"));
     updateHudDashboard();
     trayIsDirty = true;
     renderVirtualFileTray();
   }
 
-  function fuseAndSubmit(inputElement: HTMLElement): boolean {
-    if (!activeVirtualFiles.length || !inputElement) return false;
+  function fuseAndSubmit(
+    inputElement: HTMLElement,
+  ): ReturnType<VirtualFileUtils["fuseAndSubmit"]> {
+    if (!activeVirtualFiles.length || !inputElement) return { kind: "plain" };
 
     let userText = "";
     if (inputElement instanceof HTMLTextAreaElement) {
@@ -875,29 +963,104 @@ export function createVirtualFileUtils(
       ).trim();
     }
 
-    const fileBlocks = activeVirtualFiles.map((vf) => {
-      return `\n\n${CODE_FENCE}text\n${VF_TOKEN_START}${vf.name}|${vf.lineCount}|${vf.size}${VF_TOKEN_END}\n${vf.content}\n${CODE_FENCE}`;
-    });
-
-    const finalPrompt =
-      (userText ? userText : "请查阅并分析以下文本内容：") +
-      fileBlocks.join("\n");
+    const finalPrompt = buildFusedPrompt(userText, activeVirtualFiles);
+    const plan = planSendParts(finalPrompt, composerTextLimit);
+    if (plan.refused) {
+      trayNotice = `内容超过单条 ${composerTextLimit?.toLocaleString(
+        "zh-CN",
+      )} 字上限，且超过最大分段数`;
+      trayIsDirty = true;
+      renderVirtualFileTray();
+      return { kind: "refused", notice: trayNotice };
+    }
 
     suspendObservers();
 
     withSelfMutation(() => {
-      composer.insertTextAtomic(inputElement, finalPrompt);
+      composer.insertTextAtomic(inputElement, plan.parts[0]);
     });
+    // Key the suppression to the resolved composer, not to whatever
+    // `getChatInput()` might return if a second editor is mounted.
     conversionDismissedText = readComposerText(inputElement).trim();
-    clearFiles();
 
+    if (plan.parts.length > 1) {
+      sendSequence = { parts: plan.parts, sent: 0 };
+      trayNotice = `分段发送中 · 第 1/${plan.parts.length} 段`;
+      trayIsDirty = true;
+      renderVirtualFileTray();
+    }
+
+    return { kind: "ready", parts: plan.parts };
+  }
+
+  function writeNextPart(
+    input: HTMLElement,
+    text: string,
+    index: number,
+  ): boolean {
+    if (sendSequence === null) return false;
+    suspendObservers();
+    withSelfMutation(() => {
+      composer.insertTextAtomic(input, text);
+    });
+    conversionDismissedText = readComposerText(input).trim();
+    sendSequence.sent = index;
+    trayNotice = `分段发送中 · 第 ${index + 1}/${sendSequence.parts.length} 段`;
+    trayIsDirty = true;
+    renderVirtualFileTray();
     return true;
   }
 
-  function clearFiles(): void {
-    activeVirtualFiles = [];
+  function finishSendSequence(sent: number, total: number): void {
+    const sequence = sendSequence;
+    sendSequence = null;
+    if (!sequence || sent >= total) {
+      clearFiles();
+      return;
+    }
+    activeVirtualFiles = [
+      buildVirtualFile(sequence.parts.slice(sent).join("\n\n"), "remaining_text"),
+    ];
+    trayNotice = `已发送 ${sent}/${total} 段，剩余内容已留在虚拟文件中`;
     trayIsDirty = true;
     renderVirtualFileTray();
+  }
+
+  /**
+   * Drop every pending file together with the tray. Rendering an empty tray
+   * here would only resurrect the conversion offer over text the user no
+   * longer wants converted, so the tray is removed outright.
+   */
+  function clearFiles(): void {
+    activeVirtualFiles = [];
+    sendSequence = null;
+    trayNotice = null;
+    /*
+     * Whatever is left in the composer (the fused prompt about to be sent, or
+     * the text the user just cleared) must not be re-offered for conversion
+     * the moment the tray disappears. An empty composer keeps the previous
+     * key so a host that restores the submitted text still stays suppressed.
+     */
+    const composerText = readComposerText(composer.getChatInput()).trim();
+    if (composerText) conversionDismissedText = composerText;
+    removeVirtualFileTray();
+  }
+
+  /** True while the tray element is mounted, files or offer only. */
+  function isTrayVisible(): boolean {
+    const tray = document.getElementById("ai-turbo-vf-tray");
+    return tray !== null && tray.isConnected;
+  }
+
+  /**
+   * The turn the tray belonged to reached the transcript. Hosts clear the
+   * composer and append the turn without an event the tray can observe, so
+   * the caller reports the send and the tray retires here.
+   */
+  function handleMessageSent(): void {
+    if (sendSequence !== null) return;
+    if (activeVirtualFiles.length === 0 && !isTrayVisible()) return;
+    clearFiles();
   }
 
   function activeFileCount(): number {
@@ -918,8 +1081,13 @@ export function createVirtualFileUtils(
     isTrayDirty,
     hasConversionOffer,
     dismissConversionOffer,
+    isTrayVisible,
+    handleMessageSent,
+    handleBeforeInputPaste,
     handlePasteIntercept,
     handleComposerInput,
     fuseAndSubmit,
+    writeNextPart,
+    finishSendSequence,
   };
 }

@@ -19,6 +19,7 @@ export interface ComposerUtils {
   getInputContainer(input: HTMLElement): HTMLElement | null;
   getComposerVisualBounds(input: HTMLElement, anchor: HTMLElement): TextBounds;
   insertTextAtomic(inputElement: HTMLElement, text: string): void;
+  isStopControl(control: unknown): boolean;
 }
 
 export interface TextBounds {
@@ -610,16 +611,39 @@ export function createComposerUtils(deps: ComposerDeps): ComposerUtils {
       }
     }
 
-    const singleContainer = `<div style="white-space:pre-wrap;">${escapeHtml(text)}</div>`;
-    let success = false;
-    try {
-      success = document.execCommand("insertHTML", false, singleContainer);
-    } catch (error: unknown) {
-      reportRecoverableError("insert composer HTML", error);
+    const hasExecCommand = typeof document.execCommand === "function";
+    let inserted = false;
+    if (hasExecCommand) {
+      try {
+        inserted = document.execCommand("insertText", false, text);
+      } catch (error: unknown) {
+        reportRecoverableError("insert composer text", error);
+      }
     }
 
-    if (!success) {
-      inputElement.textContent = text;
+    const insertedText = readComposerContent(inputElement);
+    const expectedSignature = text.replace(/\s|\u200b/g, "");
+    if (!inserted || insertedText.replace(/\s|\u200b/g, "") !== expectedSignature) {
+      if (hasExecCommand) {
+        const singleContainer = `<div style="white-space:pre-wrap;">${escapeHtml(text)}</div>`;
+        try {
+          inserted = document.execCommand("insertHTML", false, singleContainer);
+        } catch (error: unknown) {
+          reportRecoverableError("insert composer HTML", error);
+        }
+      }
+    }
+
+    const htmlText = readComposerContent(inputElement);
+    if (
+      !inserted ||
+      htmlText.replace(/\s|\u200b/g, "") !== expectedSignature
+    ) {
+      inputElement.replaceChildren();
+      const block = document.createElement("div");
+      block.style.whiteSpace = "pre-wrap";
+      block.textContent = text;
+      inputElement.append(block);
     }
 
     // 派发 input 事件；如果 execCommand 成功，ProseMirror 通常已经派发过，
@@ -635,6 +659,28 @@ export function createComposerUtils(deps: ComposerDeps): ComposerUtils {
     );
     inputElement.dispatchEvent(new Event("change", { bubbles: true }));
   }
+
+  function readComposerContent(input: HTMLElement): string {
+    return (
+      (typeof input.innerText === "string" && input.innerText) ||
+      input.textContent ||
+      ""
+    );
+  }
+
+  function isStopControl(control: unknown): boolean {
+    if (!(control instanceof HTMLElement)) return false;
+    const values = [
+      control.getAttribute("aria-label"),
+      control.getAttribute("title"),
+      control.getAttribute("data-testid"),
+      control.getAttribute("data-tooltip"),
+      control.className,
+    ];
+    return values.some(
+      (value) => typeof value === "string" && /stop|停止|中止|abort|cancel|取消/i.test(value),
+    );
+  }
   return {
     getChatInput,
     findSendControl,
@@ -644,5 +690,6 @@ export function createComposerUtils(deps: ComposerDeps): ComposerUtils {
     getInputContainer,
     getComposerVisualBounds,
     insertTextAtomic,
+    isStopControl,
   };
 }
