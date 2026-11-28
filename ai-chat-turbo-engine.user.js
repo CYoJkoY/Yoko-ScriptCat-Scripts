@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.14
+// @version      0.23.15
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -885,6 +885,9 @@
        * send intent and keep `Shift+Enter` for line breaks.
        */
       enterToSend: true,
+      // Measured on the live composer: a 50,000-character `insertText` stayed,
+      // while 50,001 characters was rejected as over the input limit.
+      composerTextLimit: 5e4,
       /*
        * Yuanbao wraps its new chat control in a `div[role="button"]` and only
        * names it through `aria-label`, so the shared `button[aria-label*=...]`
@@ -7200,15 +7203,34 @@ ${CODE_FENCE}
           reportRecoverableError("select composer text fallback", fallbackError);
         }
       }
-      const singleContainer = `<div style="white-space:pre-wrap;">${escapeHtml(text)}</div>`;
-      let success = false;
-      try {
-        success = document.execCommand("insertHTML", false, singleContainer);
-      } catch (error) {
-        reportRecoverableError("insert composer HTML", error);
+      const hasExecCommand = typeof document.execCommand === "function";
+      let inserted = false;
+      if (hasExecCommand) {
+        try {
+          inserted = document.execCommand("insertText", false, text);
+        } catch (error) {
+          reportRecoverableError("insert composer text", error);
+        }
       }
-      if (!success) {
-        inputElement.textContent = text;
+      const insertedText = readComposerContent(inputElement);
+      const expectedSignature = text.replace(/\s|\u200b/g, "");
+      if (!inserted || insertedText.replace(/\s|\u200b/g, "") !== expectedSignature) {
+        if (hasExecCommand) {
+          const singleContainer = `<div style="white-space:pre-wrap;">${escapeHtml(text)}</div>`;
+          try {
+            inserted = document.execCommand("insertHTML", false, singleContainer);
+          } catch (error) {
+            reportRecoverableError("insert composer HTML", error);
+          }
+        }
+      }
+      const htmlText = readComposerContent(inputElement);
+      if (!inserted || htmlText.replace(/\s|\u200b/g, "") !== expectedSignature) {
+        inputElement.replaceChildren();
+        const block = document.createElement("div");
+        block.style.whiteSpace = "pre-wrap";
+        block.textContent = text;
+        inputElement.append(block);
       }
       inputElement.dispatchEvent(
         new InputEvent("input", {
@@ -7221,6 +7243,22 @@ ${CODE_FENCE}
       );
       inputElement.dispatchEvent(new Event("change", { bubbles: true }));
     }
+    function readComposerContent(input) {
+      return typeof input.innerText === "string" && input.innerText || input.textContent || "";
+    }
+    function isStopControl(control) {
+      if (!(control instanceof HTMLElement)) return false;
+      const values = [
+        control.getAttribute("aria-label"),
+        control.getAttribute("title"),
+        control.getAttribute("data-testid"),
+        control.getAttribute("data-tooltip"),
+        control.className
+      ];
+      return values.some(
+        (value) => typeof value === "string" && /stop|停止|中止|abort|cancel|取消/i.test(value)
+      );
+    }
     return {
       getChatInput,
       findSendControl,
@@ -7229,7 +7267,8 @@ ${CODE_FENCE}
       isSendLikeButton,
       getInputContainer,
       getComposerVisualBounds,
-      insertTextAtomic
+      insertTextAtomic,
+      isStopControl
     };
   }
 
@@ -7244,7 +7283,11 @@ ${CODE_FENCE}
       composer,
       state,
       isEngineDormant: isEngineDormant2,
-      fuseAndSubmit,
+      prepareSend,
+      writeNextPart,
+      sentCount,
+      waitForPartSent,
+      finishSendSequence,
       resumeObservers,
       hasActiveFiles,
       hasConversionOffer,
@@ -7336,12 +7379,9 @@ ${CODE_FENCE}
         event.stopImmediatePropagation();
       }
       setSubmitting(true);
-      fuseAndSubmit(input);
-      sendWithRetry(input, () => {
-        setSubmitting(false);
-      });
+      startSend(input, () => setSubmitting(false));
     }
-    function sendWithRetry(inputElement, onComplete) {
+    function clickSendControl(inputElement, done) {
       let attempts = 0;
       const maxAttempts = 40;
       let forcedSubmitTried = false;
@@ -7349,15 +7389,14 @@ ${CODE_FENCE}
         attempts++;
         if (isEngineDormant2()) {
           clearInterval(timer);
-          setSubmitting(false);
-          cleanupAndResume(onComplete, false);
+          done(false);
           return;
         }
         const sendBtn = composer.findSendControl(inputElement);
         if (sendBtn) {
           clearInterval(timer);
           composer.triggerSendButton(sendBtn);
-          cleanupAndResume(onComplete, true);
+          done(true);
           return;
         }
         if (attempts >= 16 && !forcedSubmitTried) {
@@ -7374,16 +7413,98 @@ ${CODE_FENCE}
               reportRecoverableError("re-enable send control", error);
             }
             composer.triggerSendButton(disabledBtn);
-            cleanupAndResume(onComplete, true);
+            done(true);
             return;
           }
         }
         if (attempts >= maxAttempts) {
           clearInterval(timer);
           composer.fallbackKeyboardSubmit(inputElement);
-          cleanupAndResume(onComplete, false);
+          done(false);
         }
       }, 50);
+    }
+    function sendWithRetry(inputElement, onComplete) {
+      clickSendControl(inputElement, (clicked) => {
+        cleanupAndResume(onComplete, clicked);
+      });
+    }
+    function waitForComposerReady(input, timeoutMs, done) {
+      const startedAt = Date.now();
+      const timer = setInterval(() => {
+        if (isEngineDormant2()) {
+          clearInterval(timer);
+          done(false);
+          return;
+        }
+        const control = composer.findSendControl(input, {
+          allowDisabled: true
+        });
+        if (!control || !composer.isStopControl(control)) {
+          clearInterval(timer);
+          done(true);
+          return;
+        }
+        if (Date.now() - startedAt >= timeoutMs) {
+          clearInterval(timer);
+          done(false);
+        }
+      }, 200);
+    }
+    function startSend(input, onComplete) {
+      const prepared = prepareSend(input);
+      if (prepared.kind === "refused") {
+        setSubmitting(false);
+        return;
+      }
+      if (prepared.kind === "plain" || prepared.parts.length <= 1) {
+        sendWithRetry(input, onComplete);
+        return;
+      }
+      resumeObservers();
+      runSequence(input, prepared.parts, onComplete);
+    }
+    function runSequence(input, parts, onComplete) {
+      const total = parts.length;
+      let index = 0;
+      const complete = () => {
+        finishSendSequence(index, total);
+        cleanupAndResume(onComplete, index >= total);
+      };
+      const sendCurrentPart = () => {
+        const token = sentCount();
+        clickSendControl(input, (clicked) => {
+          if (!clicked) {
+            complete();
+            return;
+          }
+          waitForPartSent(token, 8e3, (sent) => {
+            if (!sent) {
+              complete();
+              return;
+            }
+            index++;
+            if (index >= total) {
+              complete();
+              return;
+            }
+            waitForComposerReady(input, 18e4, (ready) => {
+              if (!ready) {
+                complete();
+                return;
+              }
+              const wrote = writeNextPart(input, parts[index], index);
+              if (!wrote) {
+                complete();
+                return;
+              }
+              resumeObservers();
+              sendCurrentPart();
+            });
+          });
+        });
+      };
+      sendCurrentPart();
     }
     function handleSendIntercept(event) {
       if (isEngineDormant2()) return;
@@ -7410,7 +7531,8 @@ ${CODE_FENCE}
         if (composing) return;
         const input = resolveComposerInput(event);
         if (!input || !isEventInside(input, event)) return;
-        if (!hasComposerText(input)) return;
+        const hasFiles = state.virtualFileEnabled && hasActiveFiles();
+        if (!hasComposerText(input) && !hasFiles) return;
         consumeEnter(input, event);
         return;
       }
@@ -7450,13 +7572,61 @@ ${CODE_FENCE}
         event.preventDefault();
         event.stopPropagation();
         setSubmitting(true);
-        fuseAndSubmit(input);
-        sendWithRetry(input, () => {
-          setSubmitting(false);
-        });
+        startSend(input, () => setSubmitting(false));
       }
     }
     return { sendWithRetry, handleSendIntercept, bindCompositionTracking };
+  }
+
+  // scripts/ai-chat-turbo-engine/src/core/tray-send-tracker.ts
+  function createTraySendTracker(deps) {
+    let lastUserTurnCount = -1;
+    let lastTurnAnchor = null;
+    let confirmedSends = 0;
+    function observe(turns) {
+      let userTurns = 0;
+      for (const turn of turns) {
+        if (deps.isUserTurn(turn)) userTurns++;
+      }
+      const previousUserTurns = lastUserTurnCount;
+      const anchorIndex = lastTurnAnchor ? turns.indexOf(lastTurnAnchor) : -1;
+      const appendedTurns = anchorIndex >= 0 ? turns.slice(anchorIndex + 1) : [];
+      lastUserTurnCount = userTurns;
+      lastTurnAnchor = turns.length > 0 ? turns[turns.length - 1] : null;
+      if (previousUserTurns < 0) return;
+      const appendedUserTurn = appendedTurns.some(
+        (turn) => deps.isUserTurn(turn)
+      );
+      const replacedWithMoreUserTurns = anchorIndex < 0 && userTurns > previousUserTurns;
+      if (!appendedUserTurn && !replacedWithMoreUserTurns) return;
+      confirmedSends++;
+      if (!deps.isTrayVisible()) return;
+      deps.onMessageSent();
+    }
+    function reset() {
+      lastUserTurnCount = -1;
+      lastTurnAnchor = null;
+      confirmedSends = 0;
+    }
+    function sentCount() {
+      return confirmedSends;
+    }
+    function waitForSendAfter(token, timeoutMs, done) {
+      const startedAt = Date.now();
+      const timer = setInterval(() => {
+        if (confirmedSends > token) {
+          clearInterval(timer);
+          done(true);
+          return;
+        }
+        if (Date.now() - startedAt >= timeoutMs) {
+          clearInterval(timer);
+          done(false);
+        }
+      }, 150);
+      return () => clearInterval(timer);
+    }
+    return { observe, reset, sentCount, waitForSendAfter };
   }
 
   // scripts/ai-chat-turbo-engine/src/core/new-chat.ts
@@ -10661,8 +10831,71 @@ ${contentText}`);
     return { collapseInChatFileBlocks, sweep, reset };
   }
 
+  // scripts/ai-chat-turbo-engine/src/core/send-plan.ts
+  var MAX_SEND_PARTS = 12;
+  var PART_HEADER_BUDGET = 48;
+  function fileBlock(file) {
+    return `
+
+\`\`\`text
+[[TURBO_VFILE_START:${file.name}|${file.lineCount}|${file.size}:TURBO_VFILE_END]]
+${file.content}
+\`\`\``;
+  }
+  function buildFusedPrompt(userText, files) {
+    return (userText ? userText : "请查阅并分析以下文本内容：") + files.map((file) => fileBlock(file)).join("\n");
+  }
+  function splitAtBoundary(payload, budget) {
+    const hardCut = Math.min(budget, payload.length);
+    const searchFrom = Math.max(0, Math.floor(hardCut / 2));
+    const newlineIndex = payload.lastIndexOf("\n", hardCut - 1);
+    let cut = newlineIndex >= searchFrom ? newlineIndex + 1 : hardCut;
+    while (cut > 0) {
+      const previous = payload.charCodeAt(cut - 1);
+      if (previous < 55296 || previous > 57343) break;
+      cut--;
+    }
+    return Math.max(1, cut);
+  }
+  function planSendParts(payload, limit) {
+    if (limit === null || !Number.isFinite(limit) || limit <= 0 || payload.length <= limit) {
+      return { parts: [payload], split: false, refused: false };
+    }
+    const budget = Math.max(1, limit - PART_HEADER_BUDGET);
+    const parts = [];
+    let remaining = payload;
+    while (remaining.length > 0) {
+      if (remaining.length <= budget) {
+        parts.push(remaining);
+        break;
+      }
+      const cut = splitAtBoundary(remaining, budget);
+      parts.push(remaining.slice(0, cut));
+      remaining = remaining.slice(cut);
+    }
+    if (parts.length > MAX_SEND_PARTS) {
+      return { parts: [], split: false, refused: true };
+    }
+    if (parts.length === 1) {
+      return { parts, split: false, refused: false };
+    }
+    const total = parts.length;
+    const splitParts = parts.map((part, index) => {
+      if (index === 0) return part;
+      return `【第 ${index + 1}/${total} 段 · 接上文】
+
+${part}`;
+    });
+    return { parts: splitParts, split: true, refused: false };
+  }
+
   // scripts/ai-chat-turbo-engine/src/ui/virtual-files.ts
   var VF_TRAY_SYNC_INTERVAL = 90;
+  var COMPOSER_EDITABLE_SELECTOR = 'rich-textarea, textarea, [contenteditable="true"], [role="textbox"]';
+  var PASTE_INPUT_TYPES = /* @__PURE__ */ new Set([
+    "insertFromPaste",
+    "insertFromPasteAsQuotation"
+  ]);
   function createVirtualFileUtils(deps) {
     const {
       el,
@@ -10671,7 +10904,8 @@ ${contentText}`);
       state,
       isEngineDormant: isEngineDormant2,
       updateHudDashboard,
-      suspendObservers
+      suspendObservers,
+      composerTextLimit
     } = deps;
     let activeVirtualFiles = [];
     let trayIsDirty = false;
@@ -10683,6 +10917,8 @@ ${contentText}`);
     let virtualFileTraySyncLastTs = 0;
     let virtualFileTrayLastSignature = "";
     let virtualFileTrayCachedInput = null;
+    let trayNotice = null;
+    let sendSequence = null;
     function stopVirtualFileTrayTracking() {
       stopVirtualFileTraySyncLoop();
       if (virtualFileTrayResizeObserver) {
@@ -11065,9 +11301,7 @@ ${fileItem.content}` : fileItem.content;
                   {
                     className: "ai-turbo-vf-heading-hint"
                   },
-                  [
-                    activeVirtualFiles.length ? "发送时作为上下文附加" : "输入框里有长文本"
-                  ]
+                  [trayHintText()]
                 ),
                 el(
                   "button",
@@ -11229,13 +11463,25 @@ ${fileItem.content}` : fileItem.content;
         }
       };
     }
+    function trayHintText() {
+      if (trayNotice) return trayNotice;
+      if (!activeVirtualFiles.length) return "输入框里有长文本";
+      if (composerTextLimit === null) return "发送时作为上下文附加";
+      const plan = planSendParts(
+        buildFusedPrompt("", activeVirtualFiles),
+        composerTextLimit
+      );
+      if (plan.refused) return "超出单条上限，请拆分后发送";
+      if (plan.parts.length > 1) {
+        return `超出单条上限，将分 ${plan.parts.length} 段发送`;
+      }
+      return "发送时作为上下文附加";
+    }
     function handlePasteIntercept(event) {
       if (isEngineDormant2()) return;
       if (!state.virtualFileEnabled) return;
       const target = event.target;
-      if (!(target instanceof Element) || !target.closest(
-        'rich-textarea, textarea, [contenteditable="true"], [role="textbox"]'
-      )) {
+      if (!(target instanceof Element) || !target.closest(COMPOSER_EDITABLE_SELECTOR)) {
         return;
       }
       const clipData = event.clipboardData || readLegacyClipboardData();
@@ -11246,53 +11492,110 @@ ${fileItem.content}` : fileItem.content;
       }
       event.preventDefault();
       event.stopImmediatePropagation();
-      const byteSize = new Blob([pastedText]).size;
-      const kbSize = (byteSize / 1024).toFixed(1);
-      const lineCount = fastCountLines(pastedText);
-      const vfId = `vf_${Date.now()}`;
-      const fileName = `pasted_text_${kbSize}kb.txt`;
-      activeVirtualFiles.push({
-        id: vfId,
-        name: fileName,
-        size: byteSize,
-        charCount: pastedText.length,
-        lineCount,
-        content: pastedText,
-        timestamp: Date.now()
-      });
+      acceptPastedText(pastedText);
+    }
+    function handleBeforeInputPaste(event) {
+      if (isEngineDormant2()) return;
+      if (!state.virtualFileEnabled) return;
+      if (!PASTE_INPUT_TYPES.has(event.inputType)) return;
+      const target = event.target;
+      if (!(target instanceof Element) || !target.closest(COMPOSER_EDITABLE_SELECTOR)) {
+        return;
+      }
+      const pastedText = readInputEventText(event);
+      if (pastedText.length < VIRTUAL_FILE_THRESHOLD) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      acceptPastedText(pastedText);
+    }
+    function readInputEventText(event) {
+      const transfer = event.dataTransfer;
+      if (transfer) {
+        const text = transfer.getData("text/plain");
+        if (text) return text;
+      }
+      return typeof event.data === "string" ? event.data : "";
+    }
+    function acceptPastedText(pastedText) {
+      activeVirtualFiles.push(buildVirtualFile(pastedText, "pasted_text"));
       updateHudDashboard();
       trayIsDirty = true;
       renderVirtualFileTray();
     }
     function fuseAndSubmit(inputElement) {
-      if (!activeVirtualFiles.length || !inputElement) return false;
+      if (!activeVirtualFiles.length || !inputElement) return { kind: "plain" };
       let userText = "";
       if (inputElement instanceof HTMLTextAreaElement) {
         userText = inputElement.value.trim();
       } else {
         userText = (inputElement.innerText || inputElement.textContent || "").trim();
       }
-      const fileBlocks = activeVirtualFiles.map((vf) => {
-        return `
-
-${CODE_FENCE}text
-${VF_TOKEN_START}${vf.name}|${vf.lineCount}|${vf.size}${VF_TOKEN_END}
-${vf.content}
-${CODE_FENCE}`;
-      });
-      const finalPrompt = (userText ? userText : "请查阅并分析以下文本内容：") + fileBlocks.join("\n");
+      const finalPrompt = buildFusedPrompt(userText, activeVirtualFiles);
+      const plan = planSendParts(finalPrompt, composerTextLimit);
+      if (plan.refused) {
+        trayNotice = `内容超过单条 ${composerTextLimit?.toLocaleString(
+          "zh-CN"
+        )} 字上限，且超过最大分段数`;
+        trayIsDirty = true;
+        renderVirtualFileTray();
+        return { kind: "refused", notice: trayNotice };
+      }
       suspendObservers();
       withSelfMutation(() => {
-        composer.insertTextAtomic(inputElement, finalPrompt);
+        composer.insertTextAtomic(inputElement, plan.parts[0]);
       });
       conversionDismissedText = readComposerText(inputElement).trim();
-      clearFiles();
+      if (plan.parts.length > 1) {
+        sendSequence = { parts: plan.parts, sent: 0 };
+        trayNotice = `分段发送中 · 第 1/${plan.parts.length} 段`;
+        trayIsDirty = true;
+        renderVirtualFileTray();
+      }
+      return { kind: "ready", parts: plan.parts };
+    }
+    function writeNextPart(input, text, index) {
+      if (sendSequence === null) return false;
+      suspendObservers();
+      withSelfMutation(() => {
+        composer.insertTextAtomic(input, text);
+      });
+      conversionDismissedText = readComposerText(input).trim();
+      sendSequence.sent = index;
+      trayNotice = `分段发送中 · 第 ${index + 1}/${sendSequence.parts.length} 段`;
+      trayIsDirty = true;
+      renderVirtualFileTray();
       return true;
+    }
+    function finishSendSequence(sent, total) {
+      const sequence = sendSequence;
+      sendSequence = null;
+      if (!sequence || sent >= total) {
+        clearFiles();
+        return;
+      }
+      activeVirtualFiles = [
+        buildVirtualFile(sequence.parts.slice(sent).join("\n\n"), "remaining_text")
+      ];
+      trayNotice = `已发送 ${sent}/${total} 段，剩余内容已留在虚拟文件中`;
+      trayIsDirty = true;
+      renderVirtualFileTray();
     }
     function clearFiles() {
       activeVirtualFiles = [];
-      trayIsDirty = true;
-      renderVirtualFileTray();
+      sendSequence = null;
+      trayNotice = null;
+      const composerText = readComposerText(composer.getChatInput()).trim();
+      if (composerText) conversionDismissedText = composerText;
+      removeVirtualFileTray();
+    }
+    function isTrayVisible() {
+      const tray = document.getElementById("ai-turbo-vf-tray");
+      return tray !== null && tray.isConnected;
+    }
+    function handleMessageSent() {
+      if (sendSequence !== null) return;
+      if (activeVirtualFiles.length === 0 && !isTrayVisible()) return;
+      clearFiles();
     }
     function activeFileCount() {
       return activeVirtualFiles.length;
@@ -11310,9 +11613,14 @@ ${CODE_FENCE}`;
       isTrayDirty,
       hasConversionOffer,
       dismissConversionOffer,
+      isTrayVisible,
+      handleMessageSent,
+      handleBeforeInputPaste,
       handlePasteIntercept,
       handleComposerInput,
-      fuseAndSubmit
+      fuseAndSubmit,
+      writeNextPart,
+      finishSendSequence
     };
   }
 
@@ -12471,18 +12779,28 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
       composer,
       state,
       isEngineDormant,
+      composerTextLimit: currentPlatform.composerTextLimit ?? null,
       updateHudDashboard: () => hud?.updateHudDashboard(),
       suspendObservers: () => {
         observer?.disconnect();
         codeBlocks.disconnectCodeLayoutObserver();
       }
     });
+    const traySendTracker = createTraySendTracker({
+      isUserTurn,
+      isTrayVisible: () => virtualFiles.isTrayVisible(),
+      onMessageSent: () => virtualFiles.handleMessageSent()
+    });
     const sendIntercept = createSendInterceptUtils({
       currentPlatform,
       composer,
       state,
       isEngineDormant,
-      fuseAndSubmit: (inputElement) => virtualFiles.fuseAndSubmit(inputElement),
+      prepareSend: (inputElement) => virtualFiles.fuseAndSubmit(inputElement),
+      writeNextPart: (input, text, index) => virtualFiles.writeNextPart(input, text, index),
+      sentCount: () => traySendTracker.sentCount(),
+      waitForPartSent: (token, timeoutMs, done) => traySendTracker.waitForSendAfter(token, timeoutMs, done),
+      finishSendSequence: (sent, total) => virtualFiles.finishSendSequence(sent, total),
       resumeObservers: () => {
         observeDom();
         codeBlocks.observeCodeLayout();
@@ -12613,6 +12931,11 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
         0
       );
       if (turnTextIndex.pendingCount() > 0) requestTextIndexSoon();
+      return turns;
+    }
+    function resetVirtualFilesForNavigation() {
+      virtualFiles.clearFiles();
+      traySendTracker.reset();
     }
     function findIndexedTurnAncestor(mutationNode) {
       let ancestor = mutationNode instanceof Element ? mutationNode : mutationNode.parentElement;
@@ -12747,6 +13070,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
       turnTextIndex.clear();
       restoredTurns.clear();
       dehydratedTurns.clear();
+      resetVirtualFilesForNavigation();
       fullTurnSyncRequested = true;
     }
     function applyRouteNavigation() {
@@ -12771,7 +13095,8 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
       }
       const structuralSync = fullTurnSyncRequested;
       fullTurnSyncRequested = false;
-      syncTurnIndex();
+      const turns = syncTurnIndex();
+      traySendTracker.observe(turns);
       if (structuralSync) syncTurnDiscoveryFallback();
       if (codeBlocks.isCodeScanPending()) scheduleCodeScan();
       toolMemory.maybeRestore();
@@ -12957,6 +13282,15 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
         true
       );
       window.addEventListener(
+        "beforeinput",
+        (event) => {
+          if (event instanceof InputEvent) {
+            virtualFiles.handleBeforeInputPaste(event);
+          }
+        },
+        true
+      );
+      window.addEventListener(
         "input",
         (event) => virtualFiles.handleComposerInput(event.target),
         true
@@ -12995,7 +13329,6 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
       if (currentPlatform.quietMotion) motionQuiet.bind(document);
       observeDom();
       patchHistoryForSpaNavigation();
-      bindGlobalListeners();
       reasoning.scheduleReasoningRestore();
       reasoning.renderReasoningStatus();
       toolMemory.scheduleRestore();
@@ -13059,6 +13392,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
       }
       boot();
     }
+    bindGlobalListeners();
     if (document.readyState === "loading") {
       document.addEventListener("DOMContentLoaded", startEngine, { once: true });
     } else {
