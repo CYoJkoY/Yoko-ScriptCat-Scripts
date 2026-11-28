@@ -18,6 +18,7 @@ import { createRestoreCoordinator } from "./core/restore-coordination";
 import { createToolPopupScope } from "./core/tool-scope";
 import { createComposerUtils } from "./core/composer";
 import { createSendInterceptUtils, type SendInterceptUtils } from "./core/send";
+import { createTraySendTracker } from "./core/tray-send-tracker";
 import { createHandoffUtils } from "./core/handoff";
 import {
   consumeTakeoverIntent,
@@ -261,6 +262,7 @@ export function initializeEngine(): void {
     composer,
     state,
     isEngineDormant,
+    composerTextLimit: currentPlatform.composerTextLimit ?? null,
     updateHudDashboard: () => hud?.updateHudDashboard(),
     suspendObservers: () => {
       observer?.disconnect();
@@ -268,12 +270,27 @@ export function initializeEngine(): void {
     },
   });
 
+  // The transcript is the only send signal every host shares: the composer is
+  // cleared and a user turn appended without any event the tray can observe.
+  const traySendTracker = createTraySendTracker({
+    isUserTurn,
+    isTrayVisible: () => virtualFiles.isTrayVisible(),
+    onMessageSent: () => virtualFiles.handleMessageSent(),
+  });
+
   const sendIntercept: SendInterceptUtils = createSendInterceptUtils({
     currentPlatform,
     composer,
     state,
     isEngineDormant,
-    fuseAndSubmit: (inputElement) => virtualFiles.fuseAndSubmit(inputElement),
+    prepareSend: (inputElement) => virtualFiles.fuseAndSubmit(inputElement),
+    writeNextPart: (input, text, index) =>
+      virtualFiles.writeNextPart(input, text, index),
+    sentCount: () => traySendTracker.sentCount(),
+    waitForPartSent: (token, timeoutMs, done) =>
+      traySendTracker.waitForSendAfter(token, timeoutMs, done),
+    finishSendSequence: (sent, total) =>
+      virtualFiles.finishSendSequence(sent, total),
     resumeObservers: () => {
       observeDom();
       codeBlocks.observeCodeLayout();
@@ -378,7 +395,7 @@ export function initializeEngine(): void {
   }
 
   // 读写分离脱水：只读新脱水轮次的高度，再统一写入类名与缓存变量
-  function syncTurnIndex(): void {
+  function syncTurnIndex(): Element[] {
     const turns = reconcileTurnIndex();
     const cutoff = state.pruneEnabled
       ? Math.max(0, turns.length - state.keepTurns)
@@ -441,6 +458,18 @@ export function initializeEngine(): void {
     );
 
     if (turnTextIndex.pendingCount() > 0) requestTextIndexSoon();
+
+    return turns;
+  }
+
+  /**
+   * A conversation swap keeps no tray from the previous chat: the pending
+   * files belonged to that composer. The count baseline restarts on the next
+   * pass, which is the one that reads the freshly mounted transcript.
+   */
+  function resetVirtualFilesForNavigation(): void {
+    virtualFiles.clearFiles();
+    traySendTracker.reset();
   }
 
   function findIndexedTurnAncestor(mutationNode: Node): Element | null {
@@ -623,6 +652,7 @@ export function initializeEngine(): void {
     turnTextIndex.clear();
     restoredTurns.clear();
     dehydratedTurns.clear();
+    resetVirtualFilesForNavigation();
     fullTurnSyncRequested = true;
   }
 
@@ -659,7 +689,8 @@ export function initializeEngine(): void {
 
     const structuralSync = fullTurnSyncRequested;
     fullTurnSyncRequested = false;
-    syncTurnIndex();
+    const turns = syncTurnIndex();
+    traySendTracker.observe(turns);
     if (structuralSync) syncTurnDiscoveryFallback();
     if (codeBlocks.isCodeScanPending()) scheduleCodeScan();
     toolMemory.maybeRestore();
@@ -843,6 +874,13 @@ export function initializeEngine(): void {
     return false;
   }
 
+  /**
+   * Page-lifetime capture listeners. They are bound once at document-start,
+   * before the host registers its own handlers, so a paste or an Enter cannot
+   * be consumed by the site first. Every handler checks `isEngineDormant()`
+   * itself, which keeps them inert until `boot()` activates the engine and on
+   * auth routes afterwards.
+   */
   function bindGlobalListeners(): void {
     if (globalListenersBound) return;
     globalListenersBound = true;
@@ -884,6 +922,18 @@ export function initializeEngine(): void {
     window.addEventListener(
       "paste",
       (event) => virtualFiles.handlePasteIntercept(event),
+      true,
+    );
+    // A host that consumes `paste` still leaves a `beforeinput` behind, and
+    // that command is the last point where the body can be taken over before
+    // the site turns it into its own file or rejects it at the length limit.
+    window.addEventListener(
+      "beforeinput",
+      (event) => {
+        if (event instanceof InputEvent) {
+          virtualFiles.handleBeforeInputPaste(event);
+        }
+      },
       true,
     );
     window.addEventListener(
@@ -932,7 +982,6 @@ export function initializeEngine(): void {
     if (currentPlatform.quietMotion) motionQuiet.bind(document);
     observeDom();
     patchHistoryForSpaNavigation();
-    bindGlobalListeners();
     reasoning.scheduleReasoningRestore();
     reasoning.renderReasoningStatus();
     toolMemory.scheduleRestore();
@@ -1010,6 +1059,12 @@ export function initializeEngine(): void {
     }
     boot();
   }
+
+  // Bind the page-lifetime capture listeners right away, before the host's
+  // own scripts register theirs. A paste or Enter the site handled first
+  // cannot be taken back; binding here is what keeps the takeover possible.
+  // The handlers stay inert until `boot()` flips the engine active.
+  bindGlobalListeners();
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", startEngine, { once: true });

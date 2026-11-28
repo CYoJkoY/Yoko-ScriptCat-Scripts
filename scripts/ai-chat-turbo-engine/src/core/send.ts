@@ -13,7 +13,29 @@ export interface SendInterceptDeps {
   composer: ComposerUtils;
   state: EngineState;
   isEngineDormant: () => boolean;
-  fuseAndSubmit: (inputElement: HTMLElement) => boolean;
+  prepareSend: (
+    inputElement: HTMLElement,
+  ) =>
+    | { kind: "plain" }
+    | { kind: "refused"; notice: string }
+    | { kind: "ready"; parts: readonly string[] };
+  /**
+   * Write the next part of a multi-part send. Returns false when the sequence
+   * was already cleared, which means the composer no longer belongs to this
+   * send and the loop must stop instead of clicking send again.
+   */
+  writeNextPart: (
+    input: HTMLElement,
+    text: string,
+    index: number,
+  ) => boolean;
+  sentCount: () => number;
+  waitForPartSent: (
+    token: number,
+    timeoutMs: number,
+    done: (sent: boolean) => void,
+  ) => () => void;
+  finishSendSequence: (sent: number, total: number) => void;
   resumeObservers: () => void;
   hasActiveFiles: () => boolean;
   hasConversionOffer: () => boolean;
@@ -56,7 +78,11 @@ export function createSendInterceptUtils(
     composer,
     state,
     isEngineDormant,
-    fuseAndSubmit,
+    prepareSend,
+    writeNextPart,
+    sentCount,
+    waitForPartSent,
+    finishSendSequence,
     resumeObservers,
     hasActiveFiles,
     hasConversionOffer,
@@ -201,15 +227,12 @@ export function createSendInterceptUtils(
       event.stopImmediatePropagation();
     }
     setSubmitting(true);
-    fuseAndSubmit(input);
-    sendWithRetry(input, () => {
-      setSubmitting(false);
-    });
+    startSend(input, () => setSubmitting(false));
   }
 
-  function sendWithRetry(
+  function clickSendControl(
     inputElement: HTMLElement,
-    onComplete: (status: boolean) => void,
+    done: (clicked: boolean) => void,
   ): void {
     let attempts = 0;
     const maxAttempts = 40; // 50ms * 40 ≈ 2000ms
@@ -220,8 +243,7 @@ export function createSendInterceptUtils(
 
       if (isEngineDormant()) {
         clearInterval(timer);
-        setSubmitting(false);
-        cleanupAndResume(onComplete, false);
+        done(false);
         return;
       }
 
@@ -230,7 +252,7 @@ export function createSendInterceptUtils(
       if (sendBtn) {
         clearInterval(timer);
         composer.triggerSendButton(sendBtn);
-        cleanupAndResume(onComplete, true);
+        done(true);
         return;
       }
 
@@ -249,7 +271,7 @@ export function createSendInterceptUtils(
             reportRecoverableError("re-enable send control", error);
           }
           composer.triggerSendButton(disabledBtn);
-          cleanupAndResume(onComplete, true);
+          done(true);
           return;
         }
       }
@@ -258,9 +280,124 @@ export function createSendInterceptUtils(
       if (attempts >= maxAttempts) {
         clearInterval(timer);
         composer.fallbackKeyboardSubmit(inputElement);
-        cleanupAndResume(onComplete, false);
+        done(false);
       }
     }, 50);
+  }
+
+  function sendWithRetry(
+    inputElement: HTMLElement,
+    onComplete: (status: boolean) => void,
+  ): void {
+    clickSendControl(inputElement, (clicked) => {
+      cleanupAndResume(onComplete, clicked);
+    });
+  }
+
+  function waitForComposerReady(
+    input: HTMLElement,
+    timeoutMs: number,
+    done: (ready: boolean) => void,
+  ): void {
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      // A route swap leaves the captured composer detached; writing into it
+      // would be a no-op and the next click could land on a fresh chat.
+      if (isEngineDormant()) {
+        clearInterval(timer);
+        done(false);
+        return;
+      }
+      const control = composer.findSendControl(input, {
+        allowDisabled: true,
+      });
+      if (!control || !composer.isStopControl(control)) {
+        clearInterval(timer);
+        done(true);
+        return;
+      }
+      if (Date.now() - startedAt >= timeoutMs) {
+        clearInterval(timer);
+        done(false);
+      }
+    }, 200);
+  }
+
+  function startSend(
+    input: HTMLElement,
+    onComplete: (status: boolean) => void,
+  ): void {
+    const prepared = prepareSend(input);
+    if (prepared.kind === "refused") {
+      setSubmitting(false);
+      return;
+    }
+    if (prepared.kind === "plain" || prepared.parts.length <= 1) {
+      // `cleanupAndResume` reattaches the observers once the click settles, so
+      // the single-part path does not resume here; doing both would attach the
+      // mutation observers twice for one send.
+      sendWithRetry(input, onComplete);
+      return;
+    }
+    // A multi-part send keeps the sequence loop running between parts. The
+    // observers must stay live so the tracker can see the user turn that
+    // proves each part reached the transcript before the next one is written.
+    resumeObservers();
+    runSequence(input, prepared.parts, onComplete);
+  }
+
+  function runSequence(
+    input: HTMLElement,
+    parts: readonly string[],
+    onComplete: (status: boolean) => void,
+  ): void {
+    const total = parts.length;
+    let index = 0;
+
+    const complete = (): void => {
+      finishSendSequence(index, total);
+      cleanupAndResume(onComplete, index >= total);
+    };
+
+    const sendCurrentPart = (): void => {
+      const token = sentCount();
+      clickSendControl(input, (clicked) => {
+        if (!clicked) {
+          complete();
+          return;
+        }
+        waitForPartSent(token, 8000, (sent) => {
+          if (!sent) {
+            complete();
+            return;
+          }
+          index++;
+          if (index >= total) {
+            complete();
+            return;
+          }
+          waitForComposerReady(input, 180000, (ready) => {
+            if (!ready) {
+              complete();
+              return;
+            }
+            const wrote = writeNextPart(input, parts[index], index);
+            if (!wrote) {
+              complete();
+              return;
+            }
+            // `writeNextPart` suspends the observers so the text injection does
+            // not look like a user edit. Nothing else reattaches them inside the
+            // sequence, so without this the tracker cannot see the next user
+            // turn and `waitForPartSent` times out on a part that was sent.
+            resumeObservers();
+            sendCurrentPart();
+          });
+        });
+      });
+    };
+
+    sendCurrentPart();
   }
 
   function handleSendIntercept(
@@ -312,7 +449,10 @@ export function createSendInterceptUtils(
 
       const input = resolveComposerInput(event);
       if (!input || !isEventInside(input, event)) return;
-      if (!hasComposerText(input)) return;
+      // Pending virtual files are content on their own, so a bare Enter over
+      // an empty composer still belongs to the message and must be sent.
+      const hasFiles = state.virtualFileEnabled && hasActiveFiles();
+      if (!hasComposerText(input) && !hasFiles) return;
 
       consumeEnter(input, event);
       return;
@@ -373,10 +513,7 @@ export function createSendInterceptUtils(
       event.preventDefault();
       event.stopPropagation();
       setSubmitting(true);
-      fuseAndSubmit(input);
-      sendWithRetry(input, () => {
-        setSubmitting(false);
-      });
+      startSend(input, () => setSubmitting(false));
     }
   }
 

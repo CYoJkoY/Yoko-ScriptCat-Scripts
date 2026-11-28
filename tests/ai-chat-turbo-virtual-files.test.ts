@@ -62,6 +62,7 @@ function createFixture(): VirtualFileFixture {
     insertTextAtomic: (input, text) => {
       if (input instanceof HTMLTextAreaElement) input.value = text;
     },
+    isStopControl: () => false,
   };
 
   const state = createEngineState();
@@ -72,9 +73,19 @@ function createFixture(): VirtualFileFixture {
     composer,
     state,
     isEngineDormant: () => false,
+    composerTextLimit: 50000,
     updateHudDashboard: vi.fn(),
     suspendObservers: vi.fn(),
   });
+
+  // Mirror the document-start capture listener the engine installs.
+  container.addEventListener(
+    "beforeinput",
+    (event) => {
+      if (event instanceof InputEvent) files.handleBeforeInputPaste(event);
+    },
+    true,
+  );
 
   const swapComposer = (): HTMLTextAreaElement => {
     const next = document.createElement("textarea");
@@ -94,6 +105,25 @@ function createFixture(): VirtualFileFixture {
 
 function tray(): HTMLElement | null {
   return document.getElementById("ai-turbo-vf-tray");
+}
+
+/** A `beforeinput` paste the way Chrome delivers it: text on dataTransfer. */
+function beforeInputPaste(
+  text: string,
+  options: { inputType?: string; target?: EventTarget } = {},
+): InputEvent {
+  const event = new InputEvent("beforeinput", {
+    bubbles: true,
+    cancelable: true,
+    inputType: options.inputType ?? "insertFromPaste",
+  });
+  Object.defineProperty(event, "dataTransfer", {
+    value: {
+      getData: (type: string): string => (type === "text/plain" ? text : ""),
+    },
+  });
+  (options.target ?? fixture.textarea).dispatchEvent(event);
+  return event;
 }
 
 let fixture: VirtualFileFixture;
@@ -210,12 +240,52 @@ describe("virtual file tray conversion", () => {
       ?.click();
     expect(tray()).not.toBeNull();
 
-    expect(fixture.files.fuseAndSubmit(fixture.textarea)).toBe(true);
+    expect(fixture.files.fuseAndSubmit(fixture.textarea).kind).toBe("ready");
+    // The files stay parked until the transcript confirms the send.
+    expect(fixture.files.activeFileCount()).toBe(1);
+    expect(tray()).not.toBeNull();
+
+    fixture.files.handleMessageSent();
     expect(fixture.files.activeFileCount()).toBe(0);
     expect(tray()).toBeNull();
 
     fixture.files.handleComposerInput(fixture.textarea);
     expect(tray()).toBeNull();
+  });
+
+  it("keeps the tray while an oversized send is split into parts", () => {
+    fixture.textarea.value = "x".repeat(50001);
+    fixture.files.handleComposerInput(fixture.textarea);
+    document
+      .querySelector<HTMLButtonElement>(".ai-turbo-vf-convert-composer")
+      ?.click();
+
+    const prepared = fixture.files.fuseAndSubmit(fixture.textarea);
+
+    expect(prepared.kind).toBe("ready");
+    if (prepared.kind !== "ready") throw new Error("unreachable");
+    expect(prepared.parts.length).toBeGreaterThan(1);
+    expect(prepared.parts[0].length).toBeLessThanOrEqual(50000);
+    expect(prepared.parts[1]).toContain("【第 2/");
+    expect(tray()).not.toBeNull();
+    expect(tray()?.textContent).toContain("分段发送中");
+  });
+
+  it("keeps the unsent remainder as a file when a sequence fails", () => {
+    fixture.textarea.value = "y".repeat(50001);
+    fixture.files.handleComposerInput(fixture.textarea);
+    document
+      .querySelector<HTMLButtonElement>(".ai-turbo-vf-convert-composer")
+      ?.click();
+
+    const prepared = fixture.files.fuseAndSubmit(fixture.textarea);
+    if (prepared.kind !== "ready") throw new Error("expected a split send");
+
+    fixture.files.finishSendSequence(1, prepared.parts.length);
+
+    expect(fixture.files.activeFileCount()).toBe(1);
+    expect(tray()).not.toBeNull();
+    expect(tray()?.textContent).toContain("已发送 1/");
   });
 
   it("removes the whole tray when a conversion prompt is dismissed", () => {
@@ -323,6 +393,148 @@ describe("virtual file tray conversion", () => {
     expect(tray()).not.toBeNull();
 
     fixture.textarea.value = "短";
+    fixture.files.handleComposerInput(fixture.textarea);
+    expect(tray()).toBeNull();
+  });
+});
+
+describe("virtual file paste takeover", () => {
+  it("takes a long paste out of the beforeinput command", () => {
+    expect(LONG_TEXT.length).toBeGreaterThan(VIRTUAL_FILE_THRESHOLD);
+
+    const event = beforeInputPaste(LONG_TEXT);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(fixture.files.activeFileCount()).toBe(1);
+    expect(
+      document.querySelector(".ai-turbo-vf-name")?.textContent,
+    ).toContain("pasted_text_");
+  });
+
+  it("keeps a short paste with the site", () => {
+    const event = beforeInputPaste("短文本");
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(fixture.files.activeFileCount()).toBe(0);
+    expect(tray()).toBeNull();
+  });
+
+  it("ignores pastes that are not text insertions", () => {
+    const event = beforeInputPaste(LONG_TEXT, { inputType: "insertText" });
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(fixture.files.activeFileCount()).toBe(0);
+  });
+
+  it("ignores pastes outside the composer", () => {
+    const field = document.createElement("input");
+    document.body.append(field);
+
+    const event = beforeInputPaste(LONG_TEXT, { target: field });
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(fixture.files.activeFileCount()).toBe(0);
+  });
+
+  it("ignores a paste while the engine is dormant", () => {
+    const container = document.createElement("div");
+    const textarea = document.createElement("textarea");
+    container.append(textarea);
+    document.body.append(container);
+
+    const dormant = createVirtualFileUtils({
+      el,
+      withSelfMutation: (task) => task(),
+      composer: {
+        getChatInput: () => textarea,
+        findSendControl: () => null,
+        triggerSendButton: () => false,
+        fallbackKeyboardSubmit: () => false,
+        isSendLikeButton: () => false,
+        getInputContainer: () => container,
+        getComposerVisualBounds: () => ({
+          top: 0,
+          left: 0,
+          right: 0,
+          width: 0,
+        }),
+        insertTextAtomic: () => {},
+        isStopControl: () => false,
+      },
+      state: (() => {
+        const state = createEngineState();
+        state.virtualFileEnabled = true;
+        return state;
+      })(),
+      isEngineDormant: () => true,
+      composerTextLimit: 50000,
+      updateHudDashboard: vi.fn(),
+      suspendObservers: vi.fn(),
+    });
+
+    const event = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertFromPaste",
+    });
+    Object.defineProperty(event, "dataTransfer", {
+      value: { getData: () => LONG_TEXT },
+    });
+    textarea.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(dormant.activeFileCount()).toBe(0);
+    dormant.stopTracking();
+  });
+});
+
+describe("virtual file tray retirement", () => {
+  function parkLongPaste(): void {
+    beforeInputPaste(LONG_TEXT);
+    expect(fixture.files.activeFileCount()).toBe(1);
+    expect(document.querySelector(".ai-turbo-vf-pill")).not.toBeNull();
+  }
+
+  it("drops pending files and the tray once the message is sent", () => {
+    parkLongPaste();
+
+    fixture.files.handleMessageSent();
+
+    expect(fixture.files.activeFileCount()).toBe(0);
+    expect(tray()).toBeNull();
+    expect(fixture.files.isTrayDirty()).toBe(false);
+  });
+
+  it("does not re-offer conversion for the text a host left behind", () => {
+    parkLongPaste();
+    // The host echoes the submitted body back into an empty composer.
+    fixture.textarea.value = LONG_TEXT;
+
+    fixture.files.handleMessageSent();
+    fixture.files.handleComposerInput(fixture.textarea);
+
+    expect(tray()).toBeNull();
+  });
+
+  it("offers conversion again after the composer text changes", () => {
+    parkLongPaste();
+    fixture.files.handleMessageSent();
+
+    fixture.textarea.value = `${LONG_TEXT}继续追问`;
+    fixture.files.handleComposerInput(fixture.textarea);
+
+    expect(tray()).not.toBeNull();
+    expect(tray()?.textContent).toContain("文本转文件");
+  });
+
+  it("clears the tray without leaving a conversion offer behind", () => {
+    parkLongPaste();
+
+    fixture.files.clearFiles();
+
+    expect(fixture.files.activeFileCount()).toBe(0);
+    expect(tray()).toBeNull();
+    // A host input event over the same text must not bring the offer back.
     fixture.files.handleComposerInput(fixture.textarea);
     expect(tray()).toBeNull();
   });

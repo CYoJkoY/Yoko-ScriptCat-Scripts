@@ -109,6 +109,33 @@ describe("send control lookup", () => {
   });
 });
 
+describe("atomic text insertion", () => {
+  it("replaces the whole editable with the requested text", () => {
+    const editor = createEditor();
+    document.body.append(editor);
+    const composer = createComposerUtils({
+      currentPlatform: PLATFORMS.yuanbao,
+    });
+
+    composer.insertTextAtomic(editor, "第一段\n第二段");
+
+    expect(editor.textContent).toBe("第一段\n第二段");
+  });
+
+  it("recognizes a stop control and an ordinary send control", () => {
+    const composer = createComposerUtils({
+      currentPlatform: PLATFORMS.yuanbao,
+    });
+    const stop = document.createElement("button");
+    stop.className = "SendButton_sendStop__Qj6Ko";
+    stop.setAttribute("aria-label", "停止生成");
+    const send = createSendControl();
+
+    expect(composer.isStopControl(stop)).toBe(true);
+    expect(composer.isStopControl(send)).toBe(false);
+  });
+});
+
 describe("keyboard submit fallback", () => {
   function collectEnterPresses(input: HTMLElement): KeyboardEvent[] {
     const seen: KeyboardEvent[] = [];
