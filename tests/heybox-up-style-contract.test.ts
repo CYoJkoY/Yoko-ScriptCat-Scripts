@@ -380,3 +380,38 @@ describe("immersive reader centering contract", () => {
   });
 });
 
+describe("login modal theme contract", () => {
+  const LOGIN_GATE = ':root.heybox-up-theme:not([data-heybox-up-theme="light"])';
+  const loginRules = (): RuleRecord[] => themeRules.filter((rule) => rule.selector.includes(".website-login"));
+  const loginRule = (suffix: string): RuleRecord | undefined =>
+    loginRules().find((rule) => rule.selector === `${LOGIN_GATE} .website-login ${suffix}`);
+
+  it("scopes every login rule to non-light presets and drops the forced official light form", () => {
+    const rules = loginRules();
+    expect(rules.length).toBeGreaterThan(0);
+    for (const rule of rules) expect(rule.selector.startsWith(LOGIN_GATE)).toBe(true);
+    expect(rules.some((rule) => rule.style.getPropertyValue("color-scheme") !== "")).toBe(false);
+    expect(rules.some((rule) => rule.style.getPropertyValue("background-color") === "#fff")).toBe(false);
+  });
+
+  it("paints the panel, form fields and submit button with theme tokens", () => {
+    const panel = loginRule(".website-login__panel");
+    expect(panel?.style.getPropertyValue("border-radius")).toBe("var(--heybox-up-radius-card)");
+    expect(panel?.style.getPropertyValue("box-shadow")).toContain("var(--heybox-up-border)");
+    expect(loginRule(".website-login__left")?.style.getPropertyValue("background")).toBe("var(--heybox-up-surface)");
+    expect(loginRule(".website-login__field")?.style.getPropertyValue("background-color")).toBe("var(--heybox-up-subtle)");
+    expect(loginRule(".website-login__submit")?.style.getPropertyValue("background")).toBe("var(--heybox-up-accent)");
+    expect(loginRule(".website-login__submit")?.style.getPropertyValue("color")).toBe("var(--heybox-up-on-accent)");
+    expect(loginRule(".website-login__tab.is-active::after")?.style.getPropertyValue("background")).toBe("var(--heybox-up-accent)");
+  });
+
+  it("keeps text inputs transparent and the QR canvas on a light background", () => {
+    const input = loginRules().find((rule) => rule.selector.includes(".website-login :is(input"));
+    expect(input?.style.getPropertyValue("background-color")).toBe("transparent");
+    expect(input?.style.getPropertyValue("color")).toBe("var(--heybox-up-text)");
+    const qrBox = loginRule(".website-login__qr-box");
+    expect(qrBox?.style.getPropertyValue("background-color")).toBe("");
+    expect(qrBox?.style.getPropertyValue("box-shadow")).toContain("var(--heybox-up-border) inset");
+  });
+});
+
