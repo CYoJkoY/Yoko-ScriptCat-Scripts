@@ -267,6 +267,22 @@ export const DESKTOP_CSS = `
       width: 208px;
       align-self: start;
     }
+    /* 右栏从 1200px 起就参与布局：此前只在 ≥1500px 显示，1200–1499px 常见笔记本
+       宽度下“热门排行”开关看不到任何结果。这一段两侧列只有约 210px，右栏因此
+       收窄到与左栏同宽，收藏与文章入口仍由左栏“浏览”承担，不再重复。 */
+    #page-bbs-community.heybox-up-desktop .content > #heybox-up-right-rail {
+      display: block;
+      grid-column: 3;
+      grid-row: 1;
+      justify-self: start;
+      /* 与列宽取小值：用户把中栏调宽时右栏自动收窄，不会压到信息流上。 */
+      width: min(208px, 100%);
+      align-self: start;
+    }
+    /* 评论预览展开时右栏让位给预览侧栏。 */
+    body.heybox-up-rail-open #page-bbs-community.heybox-up-desktop #heybox-up-right-rail {
+      display: none !important;
+    }
     #page-bbs-community.heybox-up-desktop .content > main.list {
       grid-column: 2;
       grid-row: 1;
@@ -298,6 +314,12 @@ export const DESKTOP_CSS = `
       display: none !important;
     }
   }
+  @media (min-width: 1200px) and (max-width: 1499px) {
+    /* 窄右栏只放热门排行；收藏与文章入口已由左栏“浏览”承担，避免同一入口出现两次。 */
+    #page-bbs-community.heybox-up-desktop .content > #heybox-up-right-rail .rail-block[data-module="shortcuts"] {
+      display: none !important;
+    }
+  }
   @media (min-width: 1500px) {
     body.heybox-up-desktop-on #app > main {
       max-width: none !important;
@@ -306,18 +328,9 @@ export const DESKTOP_CSS = `
       max-width: none !important;
       width: auto !important;
     }
+    /* 宽屏右栏放宽到 288px；同样与列宽取小值，中栏调宽时右栏随之收窄。 */
     #page-bbs-community.heybox-up-desktop .content > #heybox-up-right-rail {
-      display: block;
-      grid-column: 3;
-      grid-row: 1;
-      justify-self: start;
-      width: 288px;
-      align-self: start;
-    }
-  }
-  @media (min-width: 1500px) {
-    body.heybox-up-rail-open #page-bbs-community.heybox-up-desktop #heybox-up-right-rail {
-      display: none;
+      width: min(288px, 100%);
     }
   }
 `;
@@ -398,6 +411,8 @@ export function createDesktopRightRail(): DesktopRightRail {
 
   const hotBlock = document.createElement("section");
   hotBlock.className = "rail-block";
+  // 模块标记供窄屏 CSS 精确收起：1200–1499px 的右栏只保留热门排行。
+  hotBlock.dataset["module"] = "hotRanking";
   const hotTitle = document.createElement("p");
   hotTitle.className = "rail-title";
   hotTitle.textContent = "热门排行";
@@ -410,6 +425,7 @@ export function createDesktopRightRail(): DesktopRightRail {
 
   const toolsBlock = document.createElement("section");
   toolsBlock.className = "rail-block";
+  toolsBlock.dataset["module"] = "shortcuts";
   const toolsTitle = document.createElement("p");
   toolsTitle.className = "rail-title";
   toolsTitle.textContent = "快捷入口";

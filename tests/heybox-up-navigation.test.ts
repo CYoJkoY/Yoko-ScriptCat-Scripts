@@ -253,6 +253,26 @@ describe("desktop right rail preferences", () => {
     expect(rail.root.querySelectorAll(".rail-block")).toHaveLength(2);
   });
 
+  it("tags the right-rail modules so narrow layouts can scope them", () => {
+    const rail = createDesktopRightRail();
+    expect(rail.hotBlock.dataset["module"]).toBe("hotRanking");
+    expect(rail.shortcutsBlock.dataset["module"]).toBe("shortcuts");
+  });
+
+  it("mounts the hot ranking rail from 1200px and widens it at 1500px", () => {
+    const desktopStart = DESKTOP_CSS.indexOf("@media (min-width: 1200px) {");
+    const railPlacement = DESKTOP_CSS.indexOf("grid-column: 3;");
+    const wideStart = DESKTOP_CSS.indexOf("@media (min-width: 1500px) {");
+    expect(desktopStart).toBeGreaterThan(-1);
+    expect(railPlacement).toBeGreaterThan(desktopStart);
+    expect(wideStart).toBeGreaterThan(railPlacement);
+    expect(DESKTOP_CSS).toContain("width: min(208px, 100%);");
+    expect(DESKTOP_CSS).toContain("width: min(288px, 100%);");
+    expect(DESKTOP_CSS).toMatch(/@media \(min-width: 1200px\) and \(max-width: 1499px\)/);
+    expect(DESKTOP_CSS).toContain('.rail-block[data-module="shortcuts"]');
+    expect(DESKTOP_CSS).toContain("body.heybox-up-rail-open #page-bbs-community.heybox-up-desktop #heybox-up-right-rail");
+  });
+
   it("removes the leading gap and empty rail as modules are hidden", () => {
     const rail = createDesktopRightRail();
     const cache = { channels: "", hot: "" };
