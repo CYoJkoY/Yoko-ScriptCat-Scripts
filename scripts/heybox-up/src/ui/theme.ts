@@ -648,16 +648,88 @@ export const THEME_CSS = `
   :root.heybox-up-theme[data-heybox-up-dark="true"] .el-image-viewer__wrapper {
     background-color: rgba(0, 0, 0, .88) !important;
   }
-  /* 登录表单保持官方浅色，避免第三方登录控件在深色下失去可读性。 */
-  :root.heybox-up-theme[data-heybox-up-dark="true"] .website-login {
-    color-scheme: light;
-    background-color: #fff !important;
-    color: #14191e !important;
+  /* 登录弹窗跟随主题：站点固定为左白右深，深色、纸页与雾青预设下会与页面底色割裂。 */
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login {
+    background: transparent !important;
+    color: var(--heybox-up-text) !important;
   }
-  :root.heybox-up-theme[data-heybox-up-dark="true"] .website-login :is(input, textarea, select) {
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__panel {
+    border-radius: var(--heybox-up-radius-card) !important;
+    box-shadow: 0 0 0 1px var(--heybox-up-border), var(--heybox-up-shadow-2) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__left {
+    background: var(--heybox-up-surface) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__tabs {
+    border-bottom-color: var(--heybox-up-border) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__tab {
+    color: var(--heybox-up-muted) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__tab.is-active {
+    color: var(--heybox-up-text) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__tab.is-active::after {
+    background: var(--heybox-up-accent) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__field {
+    background-color: var(--heybox-up-subtle) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__field-prefix {
+    color: var(--heybox-up-text) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__field-prefix-arrow {
+    border-top-color: var(--heybox-up-text) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__field-divider {
+    background-color: var(--heybox-up-border) !important;
+  }
+  /* 覆盖深色主题给输入框加的底色，让输入区直接透出字段自身的主题表面。 */
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
     background-color: transparent !important;
-    border-color: #e8eaed !important;
-    color: #14191e !important;
+    border-color: var(--heybox-up-border) !important;
+    color: var(--heybox-up-text) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__input::placeholder {
+    color: var(--heybox-up-muted) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__code-button {
+    background-color: var(--heybox-up-raised) !important;
+    color: var(--heybox-up-text) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__code-button:disabled {
+    color: var(--heybox-up-muted) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__submit {
+    background: var(--heybox-up-accent) !important;
+    color: var(--heybox-up-on-accent) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__agreement,
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__agreement-text {
+    color: var(--heybox-up-muted) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__agreement-choose {
+    color: var(--heybox-up-muted) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__agreement-choose.is-active,
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__agreement-choose .is-active {
+    color: var(--heybox-up-accent) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__agreement-link {
+    color: var(--heybox-up-accent) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__right {
+    background: linear-gradient(150deg, var(--heybox-up-raised), var(--heybox-up-subtle)) !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__qr-title {
+    color: var(--heybox-up-text) !important;
+  }
+  /* 二维码画布保持白底保证识别率，只用一圈主题描边把它和浅色扫码区区分开。 */
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__qr-box {
+    box-shadow: 0 0 0 1px var(--heybox-up-border) inset !important;
+  }
+  :root.heybox-up-theme:not([data-heybox-up-theme="light"]) .website-login .website-login__qr-desc {
+    color: var(--heybox-up-text) !important;
   }
   /* 文章编辑器：站点把底色写在多层容器里，深色、纸页与雾青预设需要整块覆盖。 */
   :root.heybox-up-theme:not([data-heybox-up-theme="light"]) #page-creator-editor > .content > .list,
