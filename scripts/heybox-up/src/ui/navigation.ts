@@ -1,6 +1,7 @@
 import { ADAPTED_ROUTES, isOfficialHomePath } from "../config";
 import { ensureStyleElement, registerPageSync, removeStyleElement } from "../core/page-sync";
 import { asRecord } from "../core/json";
+import { readNavMotionPreference } from "../state";
 
 export const NAV_ID = "heybox-up-nav";
 
@@ -467,6 +468,10 @@ export function watchTopNav(): void {
       releaseNav();
       return;
     }
+    // A cold start on the official homepage never runs the boot-time apply, so
+    // restore the stored motion choice before the nav is mounted; otherwise a
+    // disabled switch would still render the animated glyph set.
+    applyNavMotionPreference(readNavMotionPreference());
     mountTopNav();
     syncNavActive();
   };

@@ -1,6 +1,6 @@
 import { ADAPTED_ROUTES, FEED_WIDTH_MAX, FEED_WIDTH_MIN, FEED_WIDTH_STEP, isOfficialHomePath, PAGE_ROUTE, READER_HISTORY_LIMIT_UNLIMITED, READER_HISTORY_LIMIT_WARN, READER_LINE_HEIGHT_MAX, READER_LINE_HEIGHT_MIN, READER_LINE_HEIGHT_STEP } from "../config";
 import { ensureStyleElement, registerPageSync, removeStyleElement } from "../core/page-sync";
-import { localStore, parseFeedWidthInput, parseReaderHistoryLimitInput, parseReaderLineHeightInput, readCommentPreviewPreference, readDesktopRailPreference, readFeedWidth, readNavMotionPreference, readReaderHistoryLimit, readReaderLineHeight, readReaderPreference, readReaderTimelinePreference, setCommentPreviewPreference, setDesktopRailPreference, setFeedWidthPreference, setNavMotionPreference, setReaderHistoryLimitPreference, setReaderLineHeightPreference, setReaderPreference, setReaderTimelinePreference } from "../state";
+import { applyFeedWidth, applyReaderLineHeight, localStore, parseFeedWidthInput, parseReaderHistoryLimitInput, parseReaderLineHeightInput, readCommentPreviewPreference, readDesktopRailPreference, readFeedWidth, readNavMotionPreference, readReaderHistoryLimit, readReaderLineHeight, readReaderPreference, readReaderTimelinePreference, setCommentPreviewPreference, setDesktopRailPreference, setFeedWidthPreference, setNavMotionPreference, setReaderHistoryLimitPreference, setReaderLineHeightPreference, setReaderPreference, setReaderTimelinePreference } from "../state";
 
 export const THEME_CLASS = "heybox-up-theme";
 
@@ -1944,6 +1944,10 @@ export function releaseTheme(): void {
   root.removeAttribute(THEME_ATTR);
   root.removeAttribute("data-heybox-up-dark");
   root.style.removeProperty("color-scheme");
+  // The column width and reading rhythm are inline custom properties too, so
+  // the untouched official homepage must not inherit the adapted layout.
+  root.style.removeProperty("--heybox-up-feed-pct");
+  root.style.removeProperty("--heybox-up-reading-line-height");
   themeEntry?.host.remove();
   themeEntry = null;
   removeStyleElement(THEME_STYLE_ID);
@@ -2396,8 +2400,11 @@ export function createReaderLineHeightControl(): HTMLDivElement {
   const unit = document.createElement("span");
   unit.className = "unit";
   unit.textContent = "倍";
+  const hint = document.createElement("span");
+  hint.className = "field-hint";
+  hint.textContent = "只作用于帖子正文，标题、代码块与卡片保持原样";
   row.append(input, unit);
-  wrap.append(label, row);
+  wrap.append(label, row, hint);
   bindNumberInput(input, () => {
     const next = parseReaderLineHeightInput(input.value);
     const value = next === null ? readReaderLineHeight() : setReaderLineHeightPreference(next);
@@ -2460,6 +2467,9 @@ export function createFeedWidthControl(): HTMLDivElement {
   const unit = document.createElement("span");
   unit.className = "unit";
   unit.textContent = "%";
+  const hint = document.createElement("span");
+  hint.className = "field-hint";
+  hint.textContent = "只作用于社区信息流页（/app/bbs/home）的中栏";
   row.append(input, unit);
   bindNumberInput(input, () => {
     const next = parseFeedWidthInput(input.value);
@@ -2469,7 +2479,7 @@ export function createFeedWidthControl(): HTMLDivElement {
     updateThemeEntry();
   });
   feedWidthInput = input;
-  wrap.append(label, chips, row);
+  wrap.append(label, chips, row, hint);
   feedWidthChips = Array.from(chips.children);
   syncFeedWidthControls(readFeedWidth());
   return wrap;
@@ -2499,6 +2509,13 @@ export function watchTheme(): void {
     // Re-read the stored preset so a homepage start still paints the user's
     // choice instead of the module default.
     if (document.documentElement.getAttribute(THEME_ATTR) === null) applyTheme(readThemeMode(), false);
+    // The boot pass skips these writes on the official homepage, so replay them
+    // here on every adapted route. Without this, a cold start at "/" followed by
+    // in-app navigation leaves the saved column width and body line height at
+    // the stylesheet defaults even though the settings menu shows the stored
+    // values.
+    applyFeedWidth(readFeedWidth());
+    applyReaderLineHeight(readReaderLineHeight());
     ensureThemeStyle();
     mountThemeEntry();
     scheduleDarkSweep();
