@@ -2018,7 +2018,7 @@ export function createThemeEntry(): void {
     createNavMotionToggle(),
     createReaderToggle(),
     createReaderTimelineToggle(),
-    createDesktopRailToggle("hotRanking", "热门排行", "在宽屏右栏显示基于当前已加载信息流的排序"),
+    createDesktopRailToggle("hotRanking", "热门排行", "在信息流页右侧显示按已加载内容排序的热门榜（≥1200px）"),
     createDesktopRailToggle("shortcuts", "快捷入口", "显示左栏与宽屏右栏的收藏、文章入口"),
     createReaderHistoryLimitControl(),
     createReaderLineHeightControl(),
