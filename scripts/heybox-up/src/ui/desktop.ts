@@ -56,6 +56,7 @@ export interface DesktopHotItem {
 export interface DesktopLeftRail {
   readonly root: HTMLElement;
   readonly channels: HTMLElement;
+  readonly quickLinks: HTMLElement[];
 }
 
 export interface DesktopRightRail {
@@ -96,6 +97,7 @@ export const DESKTOP_CSS = `
   #heybox-up-right-rail .rail-block[hidden] { display: none !important; }
   #heybox-up-right-rail .rail-block[hidden] + .rail-block { margin-top: 0; }
   #heybox-up-right-rail[hidden] { display: none !important; }
+  #heybox-up-left-rail .rail-link[hidden] { display: none !important; }
   #heybox-up-left-rail .rail-title,
   #heybox-up-right-rail .rail-title {
     margin: 0 0 7px;
@@ -367,7 +369,15 @@ export function createDesktopLeftRail(): DesktopLeftRail {
     { id: "article", label: "我的文章", href: "/creator/content_management/home?article_type=all", icon: navIconMarkupFor("article") },
     { id: "search", label: "全站搜索", href: "/app/search/list", icon: COMMUNITY_SEARCH_ICONS.search },
   ];
-  for (const item of links) browse.append(createDesktopRailLink(item, item.id === "community"));
+  const quickLinks: HTMLElement[] = [];
+  for (const item of links) {
+    const link = createDesktopRailLink(item, item.id === "community");
+    if (item.id === "favour" || item.id === "article") {
+      link.dataset["quickLink"] = "1";
+      quickLinks.push(link);
+    }
+    browse.append(link);
+  }
 
   const channelBlock = document.createElement("section");
   channelBlock.className = "rail-block";
@@ -378,7 +388,7 @@ export function createDesktopLeftRail(): DesktopLeftRail {
   channels.className = "channels";
   channelBlock.append(channelTitle, channels);
   root.append(browse, channelBlock);
-  return { root, channels };
+  return { root, channels, quickLinks };
 }
 
 export function createDesktopRightRail(): DesktopRightRail {
@@ -526,6 +536,13 @@ export function syncDesktopHot(ui: DesktopRightRail, cache: DesktopCache): void 
   });
 }
 
+export function syncDesktopQuickLinks(ui: DesktopLeftRail): void {
+  const visible = readDesktopRailPreference("shortcuts");
+  for (const link of ui.quickLinks) {
+    link.hidden = !visible;
+  }
+}
+
 export function watchDesktopShell() {
   if (!document.body) return;
   const desktopViewport = window.matchMedia("(min-width: 1200px)");
@@ -569,6 +586,7 @@ export function watchDesktopShell() {
     if (left.root.parentNode !== content) content.prepend(left.root);
     if (right.root.parentNode !== content) content.append(right.root);
     syncDesktopChannels(left, cache);
+    syncDesktopQuickLinks(left);
     syncDesktopHot(right, cache);
   };
 

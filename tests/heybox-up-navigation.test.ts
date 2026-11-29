@@ -19,7 +19,13 @@ vi.hoisted(() => {
 });
 
 import { COMMUNITY_SEARCH_ICONS } from "../scripts/heybox-up/src/ui/community-search";
-import { createDesktopLeftRail, createDesktopRightRail, DESKTOP_CSS, syncDesktopHot } from "../scripts/heybox-up/src/ui/desktop";
+import {
+  createDesktopLeftRail,
+  createDesktopRightRail,
+  DESKTOP_CSS,
+  syncDesktopHot,
+  syncDesktopQuickLinks,
+} from "../scripts/heybox-up/src/ui/desktop";
 import { readDesktopRailPreference, setDesktopRailPreference } from "../scripts/heybox-up/src/state";
 import {
   NAV_ANIM_CLASS,
@@ -265,5 +271,25 @@ describe("desktop right rail preferences", () => {
 
     setDesktopRailPreference("hotRanking", true);
     setDesktopRailPreference("shortcuts", true);
+  });
+
+  it("hides the persistent left-rail quick links when shortcuts are off", () => {
+    const rail = createDesktopLeftRail();
+    document.body.append(rail.root);
+    const quickLinks = Array.from(rail.root.querySelectorAll<HTMLElement>('[data-quick-link="1"]'));
+    const community = rail.root.querySelector<HTMLElement>('a[data-route="community"]');
+    const search = rail.root.querySelector<HTMLElement>('a[data-route="search"]');
+    expect(quickLinks).toHaveLength(2);
+
+    setDesktopRailPreference("shortcuts", false);
+    syncDesktopQuickLinks(rail);
+    expect(quickLinks.every((link) => link.hidden)).toBe(true);
+    expect(community?.hidden).toBe(false);
+    expect(search?.hidden).toBe(false);
+
+    setDesktopRailPreference("shortcuts", true);
+    syncDesktopQuickLinks(rail);
+    expect(quickLinks.every((link) => !link.hidden)).toBe(true);
+    expect(DESKTOP_CSS).toContain("#heybox-up-left-rail .rail-link[hidden] { display: none !important; }");
   });
 });
