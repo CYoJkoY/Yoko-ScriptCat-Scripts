@@ -6,7 +6,7 @@ import { asRecord } from "../core/json";
 import { fetchWithTimeout, isAbortError, waitForDelay } from "../core/request";
 import { createRnd16 } from "../core/rnd16";
 import { createSignature, md5Hex } from "../core/signature";
-import { COMMENT_PREVIEW_EVENT, HIDE_CY_EVENT, isCyComment, readCommentPreviewPreference, readHideCyPreference, setHideCyPreference } from "../state";
+import { COMMENT_PREVIEW_EVENT, DESKTOP_RAIL_PREFERENCE_EVENT, HIDE_CY_EVENT, isCyComment, readCommentPreviewPreference, readDesktopRailPreference, readHideCyPreference, setHideCyPreference } from "../state";
 
 export const RAIL_ID = "heybox-up-comment-rail";
 
@@ -2119,11 +2119,31 @@ export function syncCommentRailOpenClass(owner: Element | null, open: boolean): 
   if (owner !== null) owner.classList.toggle("heybox-up-rail-open", open);
 }
 
+/**
+ * True when the desktop right rail (hot ranking / shortcuts) claims the same
+ * right column the preview would expand into. In that case the auto-opened
+ * preview has to yield to the rail: opening it sets `body.heybox-up-rail-open`,
+ * and the desktop CSS hides `#heybox-up-right-rail` while that class is set, so
+ * the "热门排行" / "快捷入口" toggles would look inert on the community home.
+ *
+ * The rail only shows the hot-ranking block from 1200px, while the shortcut
+ * block is scoped to 1500px and up, so the shortcut preference only counts
+ * once that breakpoint matches. Staying synchronous here keeps the guard order
+ * independent of whether the desktop shell has mounted its rail yet.
+ */
+function defaultRightRailClaimsColumn(): boolean {
+  if (typeof window.matchMedia !== "function") return false;
+  if (!window.matchMedia("(min-width: 1200px)").matches) return false;
+  if (readDesktopRailPreference("hotRanking")) return true;
+  return window.matchMedia("(min-width: 1500px)").matches && readDesktopRailPreference("shortcuts");
+}
+
 export function bindCommentRail(
   rail: CommentRailBinding["rail"],
   page: Document | HTMLElement,
   isEnabled: () => boolean,
   readRoute: () => string = readPageRoute,
+  rightRailClaimsColumn: () => boolean = defaultRightRailClaimsColumn,
 ): CommentRailBinding {
   let autoOpened = false;
   let lastRoute = readRoute();
@@ -2158,12 +2178,24 @@ export function bindCommentRail(
     }
     const owner = page instanceof Document ? page.body : page;
     if (owner && rail.host.parentNode !== owner) owner.append(rail.host);
+    // The desktop right rail takes precedence over the auto-preview: keep the
+    // preview collapsed so the rail stays visible, and fold an auto-opened
+    // preview back to its tab if the rail just turned on. A preview the reader
+    // expanded by hand is left untouched.
+    if (rightRailClaimsColumn()) {
+      if (autoOpened) {
+        autoOpened = false;
+        rail.collapse();
+        syncCommentRailOpenClass(owner, false);
+      }
+      return;
+    }
     if (!autoOpened && !rail.isOpen()) {
       const linkId = readFirstFeedLinkId();
       if (linkId !== "") {
         autoOpened = true;
         rail.open(linkId);
-        syncCommentRailOpenClass(page instanceof Document ? page.body : page, true);
+        syncCommentRailOpenClass(owner, true);
       }
     }
   };
@@ -2268,6 +2300,9 @@ export function watchCommentRail(): () => void {
   });
 
   listen(COMMENT_PREVIEW_EVENT, () => route.sync());
+  // Turning the right rail on/off changes whether the auto-preview may expand,
+  // so re-run sync to collapse it over the rail or reopen it once the rail is gone.
+  listen(DESKTOP_RAIL_PREFERENCE_EVENT, () => route.sync());
   const syncTask = (): void => route.sync();
   registerPageSync(syncTask, 200, ADAPTED_ROUTES, "feed");
   route.sync();
