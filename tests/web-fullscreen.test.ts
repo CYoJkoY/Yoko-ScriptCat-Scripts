@@ -97,6 +97,157 @@ describe("player detection", () => {
   });
 });
 
+describe("preview and decoration videos", () => {
+  function stubRect(video: HTMLVideoElement, width: number, height: number): void {
+    Object.defineProperty(video, "getBoundingClientRect", {
+      configurable: true,
+      value: (): DOMRect => new DOMRect(0, 0, width, height),
+    });
+  }
+
+  it("skips the clip a thumbnail card plays inside its link", () => {
+    document.body.innerHTML = `
+      <div class="bili-video-card" style="width: 320px; height: 180px">
+        <a class="bili-video-card__image--link" href="//www.bilibili.com/video/BV1xx">
+          <div class="bili-video-card__image--wrap" style="width: 261px; height: 147px">
+            <video muted></video>
+          </div>
+        </a>
+      </div>
+    `;
+    const video = document.querySelector<HTMLVideoElement>("video");
+    if (video === null) throw new Error("The preview fixture is missing");
+    stubRect(video, 261, 147);
+
+    const cleanup = installWebFullscreen(document);
+    cleanups.push(cleanup);
+
+    expect(findPlayerMatch(video).mode).toBe("skip");
+    expect(document.querySelector(`.${FLOATING_BUTTON_CLASS}`)).toBeNull();
+    expect(document.querySelector(`[${BUTTON_ATTRIBUTE}]`)).toBeNull();
+  });
+
+  it("skips a clip inside a preview container that is not a link", () => {
+    document.body.innerHTML = `
+      <div class="hover-preview" style="width: 640px; height: 360px">
+        <video></video>
+      </div>
+    `;
+    const video = document.querySelector<HTMLVideoElement>("video");
+    if (video === null) throw new Error("The preview fixture is missing");
+    stubRect(video, 640, 360);
+
+    const cleanup = installWebFullscreen(document);
+    cleanups.push(cleanup);
+
+    expect(findPlayerMatch(video).mode).toBe("skip");
+    expect(document.querySelector(`.${FLOATING_BUTTON_CLASS}`)).toBeNull();
+  });
+
+  it("skips a card clip whose link is missing", () => {
+    document.body.innerHTML = `
+      <div class="bili-video-card" style="width: 320px; height: 180px">
+        <div class="bili-video-card__image--wrap" style="width: 261px; height: 147px">
+          <video muted></video>
+        </div>
+      </div>
+    `;
+    const video = document.querySelector<HTMLVideoElement>("video");
+    if (video === null) throw new Error("The card fixture is missing");
+    stubRect(video, 261, 147);
+
+    const cleanup = installWebFullscreen(document);
+    cleanups.push(cleanup);
+
+    expect(findPlayerMatch(video).mode).toBe("skip");
+    expect(document.querySelector(`.${FLOATING_BUTTON_CLASS}`)).toBeNull();
+  });
+
+  it("skips a muted looping decoration without a control bar", () => {
+    document.body.innerHTML = `
+      <div class="hero" style="width: 640px; height: 360px">
+        <video muted loop autoplay></video>
+      </div>
+    `;
+    const video = document.querySelector<HTMLVideoElement>("video");
+    if (video === null) throw new Error("The decoration fixture is missing");
+    stubRect(video, 640, 360);
+
+    const cleanup = installWebFullscreen(document);
+    cleanups.push(cleanup);
+
+    expect(findPlayerMatch(video).mode).toBe("skip");
+    expect(document.querySelector(`.${FLOATING_BUTTON_CLASS}`)).toBeNull();
+  });
+
+  it("keeps the fallback for a muted looping video with native controls", () => {
+    document.body.innerHTML = "<video controls muted loop autoplay></video>";
+    const video = document.querySelector<HTMLVideoElement>("video");
+    if (video === null) throw new Error("The native fixture is missing");
+    stubRect(video, 640, 360);
+
+    const cleanup = installWebFullscreen(document);
+    cleanups.push(cleanup);
+
+    expect(findPlayerMatch(video).mode).toBe("native");
+    expect(document.querySelector(`.${FLOATING_BUTTON_CLASS}`)).not.toBeNull();
+  });
+
+  it("keeps the button for a real player inside a link once it has a control bar", () => {
+    document.body.innerHTML = `
+      <a href="//example.com/post/1">
+        <div class="player" style="width: 640px; height: 360px">
+          <video style="width: 100%; height: 100%"></video>
+          <div class="player-controls">
+            <button aria-label="进入全屏">全屏</button>
+          </div>
+        </div>
+      </a>
+    `;
+    const player = document.querySelector<HTMLElement>(".player");
+    const video = document.querySelector<HTMLVideoElement>("video");
+    const anchor = document.querySelector<HTMLElement>("[aria-label='进入全屏']");
+    if (player === null || video === null || anchor === null) {
+      throw new Error("The linked player fixture is incomplete");
+    }
+    stubRect(video, 640, 360);
+
+    const match = findPlayerMatch(video);
+    expect(match.mode).toBe("custom");
+    expect(match.fullscreenButton).toBe(anchor);
+  });
+
+  it("keeps watching a document whose root element arrives after install", async () => {
+    const root = document.documentElement;
+    document.removeChild(root);
+    const cleanup = installWebFullscreen(document);
+    cleanups.push(cleanup);
+
+    document.appendChild(root);
+    document.body.innerHTML = `
+      <div class="player" style="position: absolute; width: 640px; height: 360px">
+        <video style="width: 100%; height: 100%"></video>
+        <div class="player-controls">
+          <button aria-label="进入全屏">全屏</button>
+        </div>
+      </div>
+    `;
+    const player = document.querySelector<HTMLElement>(".player");
+    const video = document.querySelector<HTMLVideoElement>("video");
+    if (player === null || video === null) {
+      throw new Error("The late-root fixture is incomplete");
+    }
+    stubVideoRect(video);
+
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    player.dispatchEvent(new Event("pointerover", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 220));
+
+    const button = player.querySelector<HTMLElement>(`[${BUTTON_ATTRIBUTE}]`);
+    expect(button).not.toBeNull();
+  });
+});
+
 describe("web fullscreen button", () => {
   it("clones the native control, removes state, and inserts before it", () => {
     const { video, anchor } = mountCustomPlayer();

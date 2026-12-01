@@ -556,9 +556,10 @@ export function installWebFullscreen(
     if (layoutChanged) scheduleFit();
     if (childListChanged || matchMayChange) schedule();
   });
-  if (doc.documentElement !== null) {
-    observeRoot(doc.documentElement);
-  }
+  // Observe the document itself rather than only its root element, so a page
+  // that is injected before `<html>` exists still reports every node built
+  // afterwards. The installer then stays active on pages without any video.
+  observeRoot(doc);
 
   discover(doc);
   sync();

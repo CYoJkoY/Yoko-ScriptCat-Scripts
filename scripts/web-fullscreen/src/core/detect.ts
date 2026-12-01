@@ -9,6 +9,9 @@ import {
   PLAYER_MAX_HEIGHT_RATIO,
   PLAYER_MAX_WIDTH_RATIO,
   PLAYER_SEARCH_DEPTH,
+  PREVIEW_CLASS_TOKENS,
+  PREVIEW_LINK_SELECTOR,
+  PREVIEW_SEARCH_DEPTH,
 } from "../config";
 
 export type PlayerMode = "custom" | "native" | "skip";
@@ -117,6 +120,51 @@ function fitsPlayerBounds(node: HTMLElement, videoRect: DOMRect): boolean {
   );
 }
 
+function skipMatch(video: HTMLVideoElement): PlayerMatch {
+  return { video, mode: "skip", root: video, fullscreenButton: null };
+}
+
+/**
+ * A thumbnail card that plays a clip on hover re-registers the site's own
+ * player inside the card, so its markup looks like a real player while the
+ * card stays a link to the content. Mirroring a fullscreen entry there only
+ * adds a control nobody needs, so two structural signals are enough:
+ * - the clip sits inside the card's link, which navigates to the content;
+ * - or an ancestor names itself a preview/thumbnail container.
+ *
+ * Only consulted when no control bar exists: a real player that happens to sit
+ * inside a link but owns a control bar keeps its button.
+ */
+export function isPreviewVideo(video: HTMLVideoElement): boolean {
+  if (video.closest(PREVIEW_LINK_SELECTOR) !== null) return true;
+  const body = video.ownerDocument.body;
+  let node = video.parentElement;
+  for (
+    let depth = 0;
+    node !== null && node !== body && depth < PREVIEW_SEARCH_DEPTH;
+    depth += 1
+  ) {
+    const className = node.getAttribute("class") ?? "";
+    if (PREVIEW_CLASS_TOKENS.test(`${node.id} ${className}`)) return true;
+    node = node.parentElement;
+  }
+  return false;
+}
+
+/**
+ * A control-less clip that is muted and looping or autoplaying is page
+ * decoration (a hero background, a banner loop, an animated GIF replacement),
+ * not a player: there is no fullscreen entry to mirror and a floating fallback
+ * would only sit on top of it.
+ */
+function isDecorationVideo(video: HTMLVideoElement): boolean {
+  if (video.controls) return false;
+  const muted =
+    video.muted || video.defaultMuted || video.hasAttribute("muted");
+  if (!muted) return false;
+  return video.loop || video.autoplay;
+}
+
 /**
  * Walk up from the video until the nearest ancestor that owns a control bar.
  * Every level is bound-checked so a page-level "fullscreen" control is not
@@ -150,5 +198,8 @@ export function findPlayerMatch(video: HTMLVideoElement): PlayerMatch {
     depth += 1;
   }
 
+  if (isPreviewVideo(video) || isDecorationVideo(video)) {
+    return skipMatch(video);
+  }
   return { video, mode: "native", root: video, fullscreenButton: null };
 }

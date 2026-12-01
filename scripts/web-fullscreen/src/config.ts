@@ -43,6 +43,16 @@ export const CONTROL_CANDIDATE_SELECTOR = [
 
 export const MAX_LABEL_LENGTH = 40;
 export const PLAYER_SEARCH_DEPTH = 12;
+
+/*
+ * Card thumbnails that play a silent clip on hover reuse the site's player
+ * markup, so they must be recognized structurally instead of by label: the
+ * clip sits inside the card's link, or an ancestor names itself a preview.
+ */
+export const PREVIEW_LINK_SELECTOR = "a[href]";
+export const PREVIEW_CLASS_TOKENS =
+  /(?:^|[\s_-])(?:preview|thumb|thumbnail|scrub|sprite|card)(?:$|[\s_-])/iu;
+export const PREVIEW_SEARCH_DEPTH = 8;
 export const PLAYER_MAX_WIDTH_RATIO = 1.8;
 export const PLAYER_MAX_HEIGHT_RATIO = 2.6;
 
