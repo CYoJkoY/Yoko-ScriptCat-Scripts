@@ -10956,6 +10956,25 @@ ${part}`;
     "insertFromPaste",
     "insertFromPasteAsQuotation"
   ]);
+  function clipboardCarriesFiles(clipData) {
+    if (!clipData || typeof clipData !== "object") return false;
+    const carrier = clipData;
+    const files = carrier.files;
+    if (files && files.length > 0) return true;
+    const items = carrier.items;
+    if (items) {
+      for (const item of Array.from(items)) {
+        if (item?.kind === "file") return true;
+      }
+    }
+    const types = carrier.types;
+    if (types) {
+      for (const type of Array.from(types)) {
+        if (type === "Files" || type.startsWith("image/")) return true;
+      }
+    }
+    return false;
+  }
   function createVirtualFileUtils(deps) {
     const {
       el,
@@ -11544,6 +11563,7 @@ ${fileItem.content}` : fileItem.content;
       if (!editable) return;
       const clipData = event.clipboardData || readLegacyClipboardData();
       if (!clipData) return;
+      if (clipboardCarriesFiles(clipData)) return;
       const pastedText = clipData.getData("text/plain");
       if (state.virtualFileEnabled && pastedText && pastedText.length >= VIRTUAL_FILE_THRESHOLD) {
         event.preventDefault();
@@ -11616,6 +11636,7 @@ ${fileItem.content}` : fileItem.content;
       if (!PASTE_INPUT_TYPES.has(event.inputType)) return;
       const editable = resolveComposerEditable(event.target);
       if (!editable) return;
+      if (clipboardCarriesFiles(event.dataTransfer)) return;
       const pastedText = readInputEventText(event);
       if (state.virtualFileEnabled && pastedText.length >= VIRTUAL_FILE_THRESHOLD) {
         event.preventDefault();
