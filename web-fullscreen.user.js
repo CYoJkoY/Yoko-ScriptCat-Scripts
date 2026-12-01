@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Fullscreen Button
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.0.6
+// @version      1.0.7
 // @description  给只有全屏按钮的视频播放器补一个网页全屏按钮，并把它动态插在全屏按钮前面；网页全屏只铺满浏览器视口，不进入系统全屏。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@main/dist/web-fullscreen.user.js
@@ -51,6 +51,9 @@
   ].join(",");
   var MAX_LABEL_LENGTH = 40;
   var PLAYER_SEARCH_DEPTH = 12;
+  var PREVIEW_LINK_SELECTOR = "a[href]";
+  var PREVIEW_CLASS_TOKENS = /(?:^|[\s_-])(?:preview|thumb|thumbnail|scrub|sprite|card)(?:$|[\s_-])/iu;
+  var PREVIEW_SEARCH_DEPTH = 8;
   var PLAYER_MAX_WIDTH_RATIO = 1.8;
   var PLAYER_MAX_HEIGHT_RATIO = 2.6;
   var MIN_VIDEO_WIDTH_PX = 240;
@@ -641,6 +644,26 @@
     if (rect.width <= 0 || rect.height <= 0) return true;
     return rect.width <= videoRect.width * PLAYER_MAX_WIDTH_RATIO && rect.height <= videoRect.height * PLAYER_MAX_HEIGHT_RATIO;
   }
+  function skipMatch(video) {
+    return { video, mode: "skip", root: video, fullscreenButton: null };
+  }
+  function isPreviewVideo(video) {
+    if (video.closest(PREVIEW_LINK_SELECTOR) !== null) return true;
+    const body = video.ownerDocument.body;
+    let node = video.parentElement;
+    for (let depth = 0; node !== null && node !== body && depth < PREVIEW_SEARCH_DEPTH; depth += 1) {
+      const className = node.getAttribute("class") ?? "";
+      if (PREVIEW_CLASS_TOKENS.test(`${node.id} ${className}`)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+  function isDecorationVideo(video) {
+    if (video.controls) return false;
+    const muted = video.muted || video.defaultMuted || video.hasAttribute("muted");
+    if (!muted) return false;
+    return video.loop || video.autoplay;
+  }
   function findPlayerMatch(video) {
     const doc = video.ownerDocument;
     const videoRect = video.getBoundingClientRect();
@@ -662,6 +685,9 @@
       }
       node = node.parentElement;
       depth += 1;
+    }
+    if (isPreviewVideo(video) || isDecorationVideo(video)) {
+      return skipMatch(video);
     }
     return { video, mode: "native", root: video, fullscreenButton: null };
   }
@@ -1898,9 +1924,7 @@
       if (layoutChanged) scheduleFit();
       if (childListChanged || matchMayChange) schedule();
     });
-    if (doc.documentElement !== null) {
-      observeRoot(doc.documentElement);
-    }
+    observeRoot(doc);
     discover(doc);
     sync();
     let positionFrame = 0;
@@ -1943,9 +1967,26 @@
   }
 
   // scripts/web-fullscreen/src/index.ts
+  var installed = false;
+  var rootWatcher = null;
   function bootstrap() {
+    if (installed) return;
     const root = document.documentElement;
-    if (root === null || root.hasAttribute(SCRIPT_MARKER_ATTRIBUTE)) return;
+    if (root === null) {
+      if (rootWatcher === null && typeof MutationObserver === "function") {
+        rootWatcher = new MutationObserver(bootstrap);
+        rootWatcher.observe(document, { childList: true });
+      }
+      document.addEventListener("readystatechange", bootstrap);
+      document.addEventListener("DOMContentLoaded", bootstrap);
+      return;
+    }
+    installed = true;
+    rootWatcher?.disconnect();
+    rootWatcher = null;
+    document.removeEventListener("readystatechange", bootstrap);
+    document.removeEventListener("DOMContentLoaded", bootstrap);
+    if (root.hasAttribute(SCRIPT_MARKER_ATTRIBUTE)) return;
     root.setAttribute(SCRIPT_MARKER_ATTRIBUTE, "");
     installWebFullscreen(document);
   }
