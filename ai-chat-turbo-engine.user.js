@@ -54,6 +54,7 @@
   // scripts/ai-chat-turbo-engine/src/config.ts
   var HUD_ID = "ai-turbo-extreme-hud";
   var STYLE_ID = "ai-turbo-engine-styles";
+  var ENGINE_UI_SELECTOR = `#${HUD_ID}, #ai-turbo-vf-tray, #ai-turbo-vf-preview-modal, .ai-turbo-modal-backdrop, .ai-turbo-text-preview`;
   var CODE_COLLAPSE_HEIGHT = 300;
   var CODE_PREVIEW_HEIGHT = 200;
   var DEFAULT_MESSAGE_LIMIT = 60;
@@ -885,6 +886,13 @@
        * send intent and keep `Shift+Enter` for line breaks.
        */
       enterToSend: true,
+      /*
+       * Copying text out of a Yuanbao answer and pasting it back arrives as
+       * `insertFromPasteAsQuotation` and Quill renders it as a 引用 block, and a
+       * copy that carries markup pastes bold/link formats the user did not ask
+       * for. The composer therefore always receives the plain-text flavour.
+       */
+      pastePlainText: true,
       // Measured on the live composer: a 50,000-character `insertText` stayed,
       // while 50,001 characters was rejected as over the input limit.
       composerTextLimit: 5e4,
@@ -3762,6 +3770,7 @@ ${CODE_FENCE}
     }
     function toCodeElement(candidate) {
       if (candidate.closest(".ai-turbo-dehydrated")) return null;
+      if (candidate.closest(ENGINE_UI_SELECTOR)) return null;
       const belongsToUserTurn = isInsideUserTurn(candidate);
       if (candidate.classList.contains("ai-turbo-chat-folded-target") || belongsToUserTurn || candidate.closest(
         ".ai-turbo-chat-folded-target, .ai-turbo-chat-capsule, user-query, [data-message-author-role='user'], [data-content-search-unit-key$=':user'], [data-user-message-bubble='true'], [data-testid='collapsible-user-message-root'], .font-user-message"
@@ -6769,6 +6778,7 @@ ${CODE_FENCE}
 
   // scripts/ai-chat-turbo-engine/src/core/composer.ts
   var DECLARED_CONTROL_MAX_DEPTH = 10;
+  var PARAGRAPH_EDITOR_SELECTOR = ".ql-editor, rich-textarea";
   function sharedAncestorDepth(input, control) {
     let ancestor = control;
     let controlSteps = 0;
@@ -7189,6 +7199,55 @@ ${CODE_FENCE}
         return;
       }
       inputElement.focus();
+      selectComposerContent(inputElement);
+      const hasExecCommand = typeof document.execCommand === "function";
+      const expectedSignature = text.replace(/\s|\u200b/g, "");
+      let inserted = false;
+      if (!text && hasExecCommand) {
+        try {
+          inserted = document.execCommand("delete");
+        } catch (error) {
+          reportRecoverableError("clear composer text", error);
+        }
+      }
+      if (!inserted && hasExecCommand) {
+        try {
+          inserted = document.execCommand("insertText", false, text);
+        } catch (error) {
+          reportRecoverableError("insert composer text", error);
+        }
+      }
+      const insertedText = readComposerContent(inputElement);
+      if (!inserted || insertedText.replace(/\s|\u200b/g, "") !== expectedSignature) {
+        if (hasExecCommand) {
+          try {
+            inserted = document.execCommand(
+              "insertHTML",
+              false,
+              composerMarkup(inputElement, text)
+            );
+          } catch (error) {
+            reportRecoverableError("insert composer HTML", error);
+          }
+        }
+      }
+      const htmlText = readComposerContent(inputElement);
+      if (!inserted || htmlText.replace(/\s|\u200b/g, "") !== expectedSignature) {
+        writeComposerDom(inputElement, text);
+      }
+      placeCaretAtEnd(inputElement);
+      inputElement.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          inputType: "insertFromPaste",
+          data: text
+        })
+      );
+      inputElement.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    function selectComposerContent(inputElement) {
       try {
         const range = document.createRange();
         range.selectNodeContents(inputElement);
@@ -7203,45 +7262,46 @@ ${CODE_FENCE}
           reportRecoverableError("select composer text fallback", fallbackError);
         }
       }
-      const hasExecCommand = typeof document.execCommand === "function";
-      let inserted = false;
-      if (hasExecCommand) {
-        try {
-          inserted = document.execCommand("insertText", false, text);
-        } catch (error) {
-          reportRecoverableError("insert composer text", error);
-        }
+    }
+    function composerMarkup(inputElement, text) {
+      if (!inputElement.closest(PARAGRAPH_EDITOR_SELECTOR)) {
+        return `<div style="white-space:pre-wrap;">${escapeHtml(text)}</div>`;
       }
-      const insertedText = readComposerContent(inputElement);
-      const expectedSignature = text.replace(/\s|\u200b/g, "");
-      if (!inserted || insertedText.replace(/\s|\u200b/g, "") !== expectedSignature) {
-        if (hasExecCommand) {
-          const singleContainer = `<div style="white-space:pre-wrap;">${escapeHtml(text)}</div>`;
-          try {
-            inserted = document.execCommand("insertHTML", false, singleContainer);
-          } catch (error) {
-            reportRecoverableError("insert composer HTML", error);
-          }
-        }
-      }
-      const htmlText = readComposerContent(inputElement);
-      if (!inserted || htmlText.replace(/\s|\u200b/g, "") !== expectedSignature) {
-        inputElement.replaceChildren();
+      if (!text) return "<p><br></p>";
+      return text.split("\n").map((line) => line ? `<p>${escapeHtml(line)}</p>` : "<p><br></p>").join("");
+    }
+    function writeComposerDom(inputElement, text) {
+      inputElement.replaceChildren();
+      if (!inputElement.closest(PARAGRAPH_EDITOR_SELECTOR)) {
         const block = document.createElement("div");
         block.style.whiteSpace = "pre-wrap";
         block.textContent = text;
         inputElement.append(block);
+        return;
       }
-      inputElement.dispatchEvent(
-        new InputEvent("input", {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          inputType: "insertFromPaste",
-          data: text
-        })
-      );
-      inputElement.dispatchEvent(new Event("change", { bubbles: true }));
+      for (const line of text.split("\n")) {
+        const paragraph = document.createElement("p");
+        if (line) {
+          paragraph.textContent = line;
+        } else {
+          paragraph.append(document.createElement("br"));
+        }
+        inputElement.append(paragraph);
+      }
+    }
+    function placeCaretAtEnd(inputElement) {
+      try {
+        const range = document.createRange();
+        const lastBlock = inputElement.lastElementChild;
+        if (lastBlock) range.selectNodeContents(lastBlock);
+        else range.selectNodeContents(inputElement);
+        range.collapse(false);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      } catch (error) {
+        reportRecoverableError("place composer caret", error);
+      }
     }
     function readComposerContent(input) {
       return typeof input.innerText === "string" && input.innerText || input.textContent || "";
@@ -10902,6 +10962,7 @@ ${part}`;
       withSelfMutation,
       composer,
       state,
+      currentPlatform,
       isEngineDormant: isEngineDormant2,
       updateHudDashboard,
       suspendObservers,
@@ -11479,34 +11540,94 @@ ${fileItem.content}` : fileItem.content;
     }
     function handlePasteIntercept(event) {
       if (isEngineDormant2()) return;
-      if (!state.virtualFileEnabled) return;
-      const target = event.target;
-      if (!(target instanceof Element) || !target.closest(COMPOSER_EDITABLE_SELECTOR)) {
-        return;
-      }
+      const editable = resolveComposerEditable(event.target);
+      if (!editable) return;
       const clipData = event.clipboardData || readLegacyClipboardData();
       if (!clipData) return;
       const pastedText = clipData.getData("text/plain");
-      if (!pastedText || pastedText.length < VIRTUAL_FILE_THRESHOLD) {
+      if (state.virtualFileEnabled && pastedText && pastedText.length >= VIRTUAL_FILE_THRESHOLD) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        acceptPastedText(pastedText);
         return;
       }
+      if (currentPlatform.pastePlainText !== true) return;
+      if (!pastedText) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      acceptPastedText(pastedText);
+      insertPlainTextAtCaret(editable, pastedText);
+    }
+    function resolveComposerEditable(node) {
+      if (!(node instanceof Element)) return null;
+      const editable = node.closest(COMPOSER_EDITABLE_SELECTOR);
+      return editable instanceof HTMLElement ? editable : null;
+    }
+    function insertPlainTextAtCaret(editable, text) {
+      if (!editable.isConnected) return;
+      if (editable instanceof HTMLTextAreaElement || editable instanceof HTMLInputElement) {
+        const start = editable.selectionStart ?? editable.value.length;
+        const end = editable.selectionEnd ?? start;
+        editable.setRangeText(text, start, end, "end");
+        editable.dispatchEvent(
+          new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertFromPaste",
+            data: text
+          })
+        );
+        return;
+      }
+      const selection = window.getSelection();
+      const liveRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+      const insertionRange = liveRange && editable.contains(liveRange.startContainer) ? liveRange : null;
+      editable.focus();
+      if (typeof document.execCommand === "function") {
+        try {
+          if (document.execCommand("insertText", false, text)) return;
+        } catch (error) {
+          reportRecoverableError("paste composer text", error);
+        }
+      }
+      let range;
+      if (insertionRange) {
+        range = insertionRange;
+      } else {
+        range = document.createRange();
+        range.selectNodeContents(editable);
+        range.collapse(false);
+      }
+      range.deleteContents();
+      const node = document.createTextNode(text);
+      range.insertNode(node);
+      range.setStartAfter(node);
+      range.collapse(true);
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      editable.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertFromPaste",
+          data: text
+        })
+      );
     }
     function handleBeforeInputPaste(event) {
       if (isEngineDormant2()) return;
-      if (!state.virtualFileEnabled) return;
       if (!PASTE_INPUT_TYPES.has(event.inputType)) return;
-      const target = event.target;
-      if (!(target instanceof Element) || !target.closest(COMPOSER_EDITABLE_SELECTOR)) {
+      const editable = resolveComposerEditable(event.target);
+      if (!editable) return;
+      const pastedText = readInputEventText(event);
+      if (state.virtualFileEnabled && pastedText.length >= VIRTUAL_FILE_THRESHOLD) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        acceptPastedText(pastedText);
         return;
       }
-      const pastedText = readInputEventText(event);
-      if (pastedText.length < VIRTUAL_FILE_THRESHOLD) return;
+      if (currentPlatform.pastePlainText !== true) return;
+      if (!pastedText) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      acceptPastedText(pastedText);
+      insertPlainTextAtCaret(editable, pastedText);
     }
     function readInputEventText(event) {
       const transfer = event.dataTransfer;
@@ -12778,6 +12899,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
       withSelfMutation,
       composer,
       state,
+      currentPlatform,
       isEngineDormant,
       composerTextLimit: currentPlatform.composerTextLimit ?? null,
       updateHudDashboard: () => hud?.updateHudDashboard(),
