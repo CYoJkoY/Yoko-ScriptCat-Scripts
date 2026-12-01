@@ -1,4 +1,5 @@
 import { COMPOSER_VISUAL_MAX_DEPTH, VIRTUAL_FILE_THRESHOLD } from "../config";
+import type { PlatformDefinition } from "../config";
 import type { ComposerUtils } from "../core/composer";
 import { reportRecoverableError } from "../core/diagnostics";
 import {
@@ -26,6 +27,7 @@ export interface VirtualFileDeps {
   withSelfMutation: <T>(task: () => T) => T;
   composer: ComposerUtils;
   state: EngineState;
+  currentPlatform: PlatformDefinition;
   isEngineDormant: () => boolean;
   composerTextLimit: number | null;
   updateHudDashboard: () => void;
@@ -101,6 +103,7 @@ export function createVirtualFileUtils(
     withSelfMutation,
     composer,
     state,
+    currentPlatform,
     isEngineDormant,
     updateHudDashboard,
     suspendObservers,
@@ -871,30 +874,131 @@ export function createVirtualFileUtils(
 
   function handlePasteIntercept(event: ClipboardEvent): void {
     if (isEngineDormant()) return;
-    if (!state.virtualFileEnabled) return;
 
-    const target = event.target;
-    if (
-      !(target instanceof Element) ||
-      !target.closest(COMPOSER_EDITABLE_SELECTOR)
-    ) {
-      return;
-    }
+    const editable = resolveComposerEditable(event.target);
+    if (!editable) return;
 
     const clipData = event.clipboardData || readLegacyClipboardData();
     if (!clipData) return;
 
     const pastedText = clipData.getData("text/plain");
-    if (!pastedText || pastedText.length < VIRTUAL_FILE_THRESHOLD) {
+
+    if (
+      state.virtualFileEnabled &&
+      pastedText &&
+      pastedText.length >= VIRTUAL_FILE_THRESHOLD
+    ) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+
+      acceptPastedText(pastedText);
       return;
     }
+
+    if (currentPlatform.pastePlainText !== true) return;
+    // An image or file paste carries no text of its own: the host keeps it.
+    if (!pastedText) return;
 
     event.preventDefault();
     event.stopImmediatePropagation();
 
-    acceptPastedText(pastedText);
+    insertPlainTextAtCaret(editable, pastedText);
   }
 
+  /**
+   * The editable root a paste lands in. The event target is often an inner
+   * block (`<p>` inside `.ql-editor`), and insertion has to work from the
+   * editor root: a selection inside a sibling block would fail a containment
+   * check against that inner block and drop the text.
+   */
+  function resolveComposerEditable(node: EventTarget | null): HTMLElement | null {
+    if (!(node instanceof Element)) return null;
+    const editable = node.closest(COMPOSER_EDITABLE_SELECTOR);
+    return editable instanceof HTMLElement ? editable : null;
+  }
+
+  /**
+   * Insert the pasted text at the caret, so the host never reads the
+   * clipboard's HTML flavour. Yuanbao's Quill turns a page copy into an
+   * `insertFromPasteAsQuotation` command (a 引用 block) and keeps markup such
+   * as bold or links, neither of which the user copied on purpose.
+   *
+   * `insertText` is preferred because the host's own input handler sees it and
+   * keeps its document model in step; the range insertion is only the fallback
+   * for a document that has no command support.
+   */
+  function insertPlainTextAtCaret(editable: HTMLElement, text: string): void {
+    if (!editable.isConnected) return;
+
+    if (
+      editable instanceof HTMLTextAreaElement ||
+      editable instanceof HTMLInputElement
+    ) {
+      const start = editable.selectionStart ?? editable.value.length;
+      const end = editable.selectionEnd ?? start;
+      editable.setRangeText(text, start, end, "end");
+      editable.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertFromPaste",
+          data: text,
+        }),
+      );
+      return;
+    }
+
+    /*
+     * The selection belongs to the host's model, not to this handler: it can sit
+     * in a sibling block, or nowhere at all right after a re-render. Appending
+     * at the end of the editor is the fallback — the paste was already
+     * prevented, so dropping the text would lose what the user copied.
+     *
+     * The caret is read before `focus()`: focusing an unfocused editor moves
+     * the caret to the start of its content, and the text would land there.
+     */
+    const selection = window.getSelection();
+    const liveRange =
+      selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+    const insertionRange =
+      liveRange && editable.contains(liveRange.startContainer)
+        ? liveRange
+        : null;
+
+    editable.focus();
+
+    if (typeof document.execCommand === "function") {
+      try {
+        if (document.execCommand("insertText", false, text)) return;
+      } catch (error: unknown) {
+        reportRecoverableError("paste composer text", error);
+      }
+    }
+
+    let range: Range;
+    if (insertionRange) {
+      range = insertionRange;
+    } else {
+      range = document.createRange();
+      range.selectNodeContents(editable);
+      range.collapse(false);
+    }
+
+    range.deleteContents();
+    const node = document.createTextNode(text);
+    range.insertNode(node);
+    range.setStartAfter(node);
+    range.collapse(true);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+
+    editable.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertFromPaste",
+        data: text,
+      }),
+    );
+  }
   /**
    * Second net for a paste that already reached the editor as an `input`
    * command. The `paste` handler is registered at document-start and normally
@@ -905,24 +1009,31 @@ export function createVirtualFileUtils(
    */
   function handleBeforeInputPaste(event: InputEvent): void {
     if (isEngineDormant()) return;
-    if (!state.virtualFileEnabled) return;
     if (!PASTE_INPUT_TYPES.has(event.inputType)) return;
 
-    const target = event.target;
+    const editable = resolveComposerEditable(event.target);
+    if (!editable) return;
+
+    const pastedText = readInputEventText(event);
+
     if (
-      !(target instanceof Element) ||
-      !target.closest(COMPOSER_EDITABLE_SELECTOR)
+      state.virtualFileEnabled &&
+      pastedText.length >= VIRTUAL_FILE_THRESHOLD
     ) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+
+      acceptPastedText(pastedText);
       return;
     }
 
-    const pastedText = readInputEventText(event);
-    if (pastedText.length < VIRTUAL_FILE_THRESHOLD) return;
+    if (currentPlatform.pastePlainText !== true) return;
+    if (!pastedText) return;
 
     event.preventDefault();
     event.stopImmediatePropagation();
 
-    acceptPastedText(pastedText);
+    insertPlainTextAtCaret(editable, pastedText);
   }
 
   /**

@@ -4,6 +4,7 @@ import {
   CHATGPT_CODE_HEADER_MARKER_SELECTOR,
   CODE_COLLAPSE_HEIGHT,
   CODE_PREVIEW_HEIGHT,
+  ENGINE_UI_SELECTOR,
   STREAMING_IDLE_DELAY,
   type PlatformDefinition,
 } from "../config";
@@ -123,6 +124,11 @@ export function createCodeBlockUtils(deps: CodeBlockDeps): CodeBlockUtils {
   function toCodeElement(candidate: Element): HTMLElement | null {
     /* Dehydrated turns stay unrendered; measuring them would force layout. */
     if (candidate.closest(".ai-turbo-dehydrated")) return null;
+
+    /* Engine-owned UI renders the engine's own content. The text preview keeps
+       a pasted file inside a `pre`, and folding that `pre` to a preview height
+       would clamp the dialog's body: the reader could no longer scroll it. */
+    if (candidate.closest(ENGINE_UI_SELECTOR)) return null;
 
     const belongsToUserTurn = isInsideUserTurn(candidate);
 

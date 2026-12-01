@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { VIRTUAL_FILE_THRESHOLD } from "../scripts/ai-chat-turbo-engine/src/config";
+import { VIRTUAL_FILE_THRESHOLD, PLATFORMS } from "../scripts/ai-chat-turbo-engine/src/config";
+import type { PlatformDefinition } from "../scripts/ai-chat-turbo-engine/src/config";
 import type { ComposerUtils } from "../scripts/ai-chat-turbo-engine/src/core/composer";
 import { createEngineState } from "../scripts/ai-chat-turbo-engine/src/state";
 import type { ElementFactory } from "../scripts/ai-chat-turbo-engine/src/ui/code-blocks";
@@ -41,7 +42,9 @@ interface VirtualFileFixture {
   swapComposer: () => HTMLTextAreaElement;
 }
 
-function createFixture(): VirtualFileFixture {
+function createFixture(
+  options: { platform?: PlatformDefinition } = {},
+): VirtualFileFixture {
   const container = document.createElement("div");
   container.className = "composer";
   let current = document.createElement("textarea");
@@ -72,13 +75,21 @@ function createFixture(): VirtualFileFixture {
     withSelfMutation: (task) => task(),
     composer,
     state,
+    currentPlatform: options.platform ?? PLATFORMS.chatgpt,
     isEngineDormant: () => false,
     composerTextLimit: 50000,
     updateHudDashboard: vi.fn(),
     suspendObservers: vi.fn(),
   });
 
-  // Mirror the document-start capture listener the engine installs.
+  // Mirror the document-start capture listeners the engine installs.
+  container.addEventListener(
+    "paste",
+    (event) => {
+      files.handlePasteIntercept(event as ClipboardEvent);
+    },
+    true,
+  );
   container.addEventListener(
     "beforeinput",
     (event) => {
@@ -445,6 +456,7 @@ describe("virtual file paste takeover", () => {
     const dormant = createVirtualFileUtils({
       el,
       withSelfMutation: (task) => task(),
+      currentPlatform: PLATFORMS.chatgpt,
       composer: {
         getChatInput: () => textarea,
         findSendControl: () => null,
@@ -537,5 +549,118 @@ describe("virtual file tray retirement", () => {
     // A host input event over the same text must not bring the offer back.
     fixture.files.handleComposerInput(fixture.textarea);
     expect(tray()).toBeNull();
+  });
+});
+
+describe("plain-text paste", () => {
+  /** A `paste` the way Chrome delivers it: both clipboard flavours. */
+  function pasteEvent(
+    target: EventTarget,
+    flavours: Readonly<Record<string, string>>,
+  ): ClipboardEvent {
+    // jsdom ships no ClipboardEvent constructor, so the event is built from a
+    // plain Event and given the clipboard payload the handler reads.
+    const event = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(event, "clipboardData", {
+      value: { getData: (type: string): string => flavours[type] ?? "" },
+    });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  const PAGE_COPY = {
+    "text/plain": "引用的文字",
+    "text/html": "<blockquote>引用的文字</blockquote>",
+  };
+
+  it("drops the HTML flavour a page copy carries", () => {
+    // Yuanbao's Quill reads the HTML flavour, so a copy out of an answer came
+    // back as a 引用 block. The composer must only ever see the plain text.
+    fixture = createFixture({ platform: PLATFORMS.yuanbao });
+    const editor = fixture.textarea;
+    editor.value = "前缀后缀";
+    editor.setSelectionRange(2, 2);
+
+    const event = pasteEvent(editor, PAGE_COPY);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(editor.value).toBe("前缀引用的文字后缀");
+  });
+
+  it("takes a paste that already reached the editor as a beforeinput command", () => {
+    fixture = createFixture({ platform: PLATFORMS.yuanbao });
+    const editor = document.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    editor.textContent = "已有";
+    // Inside the composer subtree, so the fixture's capture listener sees the
+    // command exactly where the engine's document-start listener would.
+    fixture.textarea.parentElement?.append(editor);
+
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+
+    const event = beforeInputPaste("粘贴的文本", {
+      target: editor,
+      inputType: "insertFromPasteAsQuotation",
+    });
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(editor.textContent).toBe("已有粘贴的文本");
+    expect(editor.querySelector("blockquote")).toBeNull();
+  });
+
+  it("keeps the pasted text when the caret sits in a sibling block", () => {
+    fixture = createFixture({ platform: PLATFORMS.yuanbao });
+    const editor = document.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    const first = document.createElement("p");
+    first.textContent = "";
+    const second = document.createElement("p");
+    second.textContent = "第二段";
+    editor.append(first, second);
+    fixture.textarea.parentElement?.append(editor);
+
+    // A host re-render can leave the selection in a block other than the one
+    // the paste targets. The text must still land instead of vanishing.
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(first);
+    range.collapse(false);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    const event = pasteEvent(first, { "text/plain": "粘贴" });
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(editor.textContent).toBe("粘贴第二段");
+  });
+
+  it("leaves the paste alone on a platform that did not opt in", () => {
+    const editor = fixture.textarea;
+    editor.value = "";
+
+    const event = pasteEvent(editor, PAGE_COPY);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(editor.value).toBe("");
+  });
+
+  it("still turns an over-threshold paste into a virtual file", () => {
+    fixture = createFixture({ platform: PLATFORMS.yuanbao });
+
+    const event = pasteEvent(fixture.textarea, {
+      "text/plain": LONG_TEXT,
+      "text/html": `<p>${LONG_TEXT}</p>`,
+    });
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(fixture.files.activeFileCount()).toBe(1);
+    expect(fixture.textarea.value).toBe("");
   });
 });

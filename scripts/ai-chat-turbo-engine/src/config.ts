@@ -1,5 +1,13 @@
 export const HUD_ID = "ai-turbo-extreme-hud";
 export const STYLE_ID = "ai-turbo-engine-styles";
+/**
+ * Roots of the engine's own UI. Their subtrees hold the engine's rendering,
+ * never a site message, so document-wide scans skip them. The text preview is
+ * one of them: it paints a payload inside a `pre`, and a code scan that treats
+ * that `pre` as a site code block folds it to a preview height, which leaves a
+ * long file unscrollable.
+ */
+export const ENGINE_UI_SELECTOR = `#${HUD_ID}, #ai-turbo-vf-tray, #ai-turbo-vf-preview-modal, .ai-turbo-modal-backdrop, .ai-turbo-text-preview`;
 export const CODE_COLLAPSE_HEIGHT = 300;
 export const CODE_PREVIEW_HEIGHT = 200;
 export const DEFAULT_MESSAGE_LIMIT = 60;
@@ -308,6 +316,13 @@ export interface PlatformDefinition {
    * line break. Left unset on sites whose own Enter already sends.
    */
   readonly enterToSend?: boolean;
+  /**
+   * The host's editor keeps the clipboard's HTML flavour, so text copied from
+   * the page pastes as a quote block (or with the source's bold/links). When
+   * set, a paste in the composer is reduced to its plain-text flavour before
+   * the host sees it. Left unset on hosts whose paste is already plain.
+   */
+  readonly pastePlainText?: boolean;
   /**
    * Single-message character cap enforced by the composer. `null` when the
    * host does not declare or need a hard cap. The engine uses this only to
@@ -1009,6 +1024,13 @@ export const PLATFORMS = {
      * send intent and keep `Shift+Enter` for line breaks.
      */
     enterToSend: true,
+    /*
+     * Copying text out of a Yuanbao answer and pasting it back arrives as
+     * `insertFromPasteAsQuotation` and Quill renders it as a 引用 block, and a
+     * copy that carries markup pastes bold/link formats the user did not ask
+     * for. The composer therefore always receives the plain-text flavour.
+     */
+    pastePlainText: true,
     // Measured on the live composer: a 50,000-character `insertText` stayed,
     // while 50,001 characters was rejected as over the input limit.
     composerTextLimit: 50000,

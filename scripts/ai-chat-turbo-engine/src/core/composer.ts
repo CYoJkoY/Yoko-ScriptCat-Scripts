@@ -37,6 +37,13 @@ export interface TextBounds {
  */
 export const DECLARED_CONTROL_MAX_DEPTH = 10;
 
+/**
+ * Editors that keep one block element per line, with a `<p><br></p>` standing
+ * for a blank one. Yuanbao's composer is a Quill `ql-editor` (wrapped in
+ * `rich-textarea`), and Gemini uses the same widget.
+ */
+const PARAGRAPH_EDITOR_SELECTOR = ".ql-editor, rich-textarea";
+
 /** Ancestor steps from `input` up to the closest ancestor also holding
  * `control`; `Infinity` when the two only meet at the body or document. */
 export function sharedAncestorDepth(
@@ -594,7 +601,82 @@ export function createComposerUtils(deps: ComposerDeps): ComposerUtils {
     }
 
     inputElement.focus();
+    selectComposerContent(inputElement);
 
+    const hasExecCommand = typeof document.execCommand === "function";
+    const expectedSignature = text.replace(/\s|\u200b/g, "");
+    let inserted = false;
+
+    /*
+     * Clearing goes through `delete`, not an empty `insertText`: the delete
+     * command is the one Quill handles itself, so it rebuilds its own single
+     * empty paragraph and keeps its blot index in step with the DOM. That
+     * index is what the next Backspace and Shift+Enter act on.
+     */
+    if (!text && hasExecCommand) {
+      try {
+        inserted = document.execCommand("delete");
+      } catch (error: unknown) {
+        reportRecoverableError("clear composer text", error);
+      }
+    }
+
+    if (!inserted && hasExecCommand) {
+      try {
+        inserted = document.execCommand("insertText", false, text);
+      } catch (error: unknown) {
+        reportRecoverableError("insert composer text", error);
+      }
+    }
+
+    const insertedText = readComposerContent(inputElement);
+    if (!inserted || insertedText.replace(/\s|\u200b/g, "") !== expectedSignature) {
+      if (hasExecCommand) {
+        try {
+          inserted = document.execCommand(
+            "insertHTML",
+            false,
+            composerMarkup(inputElement, text),
+          );
+        } catch (error: unknown) {
+          reportRecoverableError("insert composer HTML", error);
+        }
+      }
+    }
+
+    const htmlText = readComposerContent(inputElement);
+    if (
+      !inserted ||
+      htmlText.replace(/\s|\u200b/g, "") !== expectedSignature
+    ) {
+      writeComposerDom(inputElement, text);
+    }
+
+    /*
+     * Leave the caret collapsed at the end of what was written. The selection
+     * above spans the whole editor, and a host that ignored the commands keeps
+     * that span as its own range: the next Shift+Enter then breaks at the top
+     * of the document (a newline above the line the user is on) and the next
+     * Backspace deletes the leading block instead of one character.
+     */
+    placeCaretAtEnd(inputElement);
+
+    // 派发 input 事件；如果 execCommand 成功，ProseMirror 通常已经派发过，
+    // 这里补派一次保证 React 侧同步（幂等）。
+    inputElement.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        inputType: "insertFromPaste",
+        data: text,
+      }),
+    );
+    inputElement.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  /** Select the whole editor so a write replaces its previous content. */
+  function selectComposerContent(inputElement: HTMLElement): void {
     // 用 Range 选中整个编辑器内容（比 execCommand("selectAll") 更可靠）
     try {
       const range = document.createRange();
@@ -610,54 +692,76 @@ export function createComposerUtils(deps: ComposerDeps): ComposerUtils {
         reportRecoverableError("select composer text fallback", fallbackError);
       }
     }
+  }
 
-    const hasExecCommand = typeof document.execCommand === "function";
-    let inserted = false;
-    if (hasExecCommand) {
-      try {
-        inserted = document.execCommand("insertText", false, text);
-      } catch (error: unknown) {
-        reportRecoverableError("insert composer text", error);
-      }
+  /**
+   * Markup for the `insertHTML` fallback, in the shape the host renders.
+   *
+   * A paragraph editor maps `<p>` back to its own blots through its paste
+   * pipeline, so the markup handed to the command already has the shape it
+   * paints. A single `white-space: pre-wrap` div instead leaves one plain text
+   * node holding raw newlines, and the editor's line model no longer matches
+   * its DOM: a later Backspace then swallows a whole blank line and a later
+   * Shift+Enter breaks above the line the caret is on.
+   */
+  function composerMarkup(inputElement: HTMLElement, text: string): string {
+    if (!inputElement.closest(PARAGRAPH_EDITOR_SELECTOR)) {
+      return `<div style="white-space:pre-wrap;">${escapeHtml(text)}</div>`;
     }
+    if (!text) return "<p><br></p>";
+    return text
+      .split("\n")
+      .map((line) => (line ? `<p>${escapeHtml(line)}</p>` : "<p><br></p>"))
+      .join("");
+  }
 
-    const insertedText = readComposerContent(inputElement);
-    const expectedSignature = text.replace(/\s|\u200b/g, "");
-    if (!inserted || insertedText.replace(/\s|\u200b/g, "") !== expectedSignature) {
-      if (hasExecCommand) {
-        const singleContainer = `<div style="white-space:pre-wrap;">${escapeHtml(text)}</div>`;
-        try {
-          inserted = document.execCommand("insertHTML", false, singleContainer);
-        } catch (error: unknown) {
-          reportRecoverableError("insert composer HTML", error);
-        }
-      }
-    }
+  /**
+   * Fallback write for a host that refused every command.
+   *
+   * A paragraph editor gets one block per line, blank lines as `<p><br></p>`,
+   * because that is the shape its own line model describes.
+   */
+  function writeComposerDom(inputElement: HTMLElement, text: string): void {
+    inputElement.replaceChildren();
 
-    const htmlText = readComposerContent(inputElement);
-    if (
-      !inserted ||
-      htmlText.replace(/\s|\u200b/g, "") !== expectedSignature
-    ) {
-      inputElement.replaceChildren();
+    if (!inputElement.closest(PARAGRAPH_EDITOR_SELECTOR)) {
       const block = document.createElement("div");
       block.style.whiteSpace = "pre-wrap";
       block.textContent = text;
       inputElement.append(block);
+      return;
     }
 
-    // 派发 input 事件；如果 execCommand 成功，ProseMirror 通常已经派发过，
-    // 这里补派一次保证 React 侧同步（幂等）。
-    inputElement.dispatchEvent(
-      new InputEvent("input", {
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-        inputType: "insertFromPaste",
-        data: text,
-      }),
-    );
-    inputElement.dispatchEvent(new Event("change", { bubbles: true }));
+    for (const line of text.split("\n")) {
+      const paragraph = document.createElement("p");
+      if (line) {
+        paragraph.textContent = line;
+      } else {
+        paragraph.append(document.createElement("br"));
+      }
+      inputElement.append(paragraph);
+    }
+  }
+
+  /**
+   * Collapse the selection to the end of the editor's content. The caret is
+   * placed inside the last block rather than on the editor node itself, because
+   * a paragraph editor maps the block-level position to its own blot offsets
+   * and a position on the container maps to nothing.
+   */
+  function placeCaretAtEnd(inputElement: HTMLElement): void {
+    try {
+      const range = document.createRange();
+      const lastBlock = inputElement.lastElementChild;
+      if (lastBlock) range.selectNodeContents(lastBlock);
+      else range.selectNodeContents(inputElement);
+      range.collapse(false);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    } catch (error: unknown) {
+      reportRecoverableError("place composer caret", error);
+    }
   }
 
   function readComposerContent(input: HTMLElement): string {
