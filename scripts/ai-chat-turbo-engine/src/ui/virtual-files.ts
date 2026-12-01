@@ -95,6 +95,41 @@ const PASTE_INPUT_TYPES = new Set([
   "insertFromPasteAsQuotation",
 ]);
 
+/**
+ * True when the clipboard carries an image or a file of its own. Taking such a
+ * paste over only wins the text flavours and drops the attachment: Yuanbao then
+ * shows no thumbnail and no message, because the host never saw the file. The
+ * file-carrying payload therefore always stays with the platform's upload flow.
+ */
+function clipboardCarriesFiles(clipData: unknown): boolean {
+  if (!clipData || typeof clipData !== "object") return false;
+
+  const carrier = clipData as {
+    readonly files?: ArrayLike<unknown> | null;
+    readonly items?: ArrayLike<{ readonly kind?: string } | null> | null;
+    readonly types?: ArrayLike<string> | null;
+  };
+
+  const files = carrier.files;
+  if (files && files.length > 0) return true;
+
+  const items = carrier.items;
+  if (items) {
+    for (const item of Array.from(items)) {
+      if (item?.kind === "file") return true;
+    }
+  }
+
+  const types = carrier.types;
+  if (types) {
+    for (const type of Array.from(types)) {
+      if (type === "Files" || type.startsWith("image/")) return true;
+    }
+  }
+
+  return false;
+}
+
 export function createVirtualFileUtils(
   deps: VirtualFileDeps,
 ): VirtualFileUtils {
@@ -881,6 +916,10 @@ export function createVirtualFileUtils(
     const clipData = event.clipboardData || readLegacyClipboardData();
     if (!clipData) return;
 
+    // An image or file paste is the host's upload flow, not composer text: it
+    // is left untouched even when the clipboard also carries a text flavour.
+    if (clipboardCarriesFiles(clipData)) return;
+
     const pastedText = clipData.getData("text/plain");
 
     if (
@@ -896,7 +935,6 @@ export function createVirtualFileUtils(
     }
 
     if (currentPlatform.pastePlainText !== true) return;
-    // An image or file paste carries no text of its own: the host keeps it.
     if (!pastedText) return;
 
     event.preventDefault();
@@ -1013,6 +1051,10 @@ export function createVirtualFileUtils(
 
     const editable = resolveComposerEditable(event.target);
     if (!editable) return;
+
+    // Same release as the `paste` net: a command that carries a file belongs to
+    // the host's upload path, whatever text flavour rode along with it.
+    if (clipboardCarriesFiles(event.dataTransfer)) return;
 
     const pastedText = readInputEventText(event);
 

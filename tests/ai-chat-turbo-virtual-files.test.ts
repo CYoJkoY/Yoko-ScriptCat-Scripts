@@ -664,3 +664,177 @@ describe("plain-text paste", () => {
     expect(fixture.textarea.value).toBe("");
   });
 });
+
+describe("image paste", () => {
+  interface ClipboardPayload {
+    files?: readonly File[];
+    types?: readonly string[];
+    html?: string;
+  }
+
+  /**
+   * A `paste` carrying an image, the way the browser delivers it: the file
+   * sits on `files`/`items`, and `text/plain` is empty or a URL that belongs
+   * to the image rather than to the user's message.
+   */
+  function imagePasteEvent(
+    target: EventTarget,
+    payload: ClipboardPayload = {},
+  ): ClipboardEvent {
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", {
+      type: "image/png",
+    });
+    const files = payload.files ?? [file];
+    const event = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(event, "clipboardData", {
+      value: {
+        files,
+        types: payload.types ?? ["Files", "image/png"],
+        items: files.map((entry) => ({ kind: "file", type: entry.type })),
+        getData: (type: string): string =>
+          type === "text/html" ? (payload.html ?? "") : "",
+      },
+    });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  it("leaves an image-only paste to the platform upload flow", () => {
+    fixture = createFixture({ platform: PLATFORMS.yuanbao });
+
+    const event = imagePasteEvent(fixture.textarea);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(fixture.files.activeFileCount()).toBe(0);
+    expect(tray()).toBeNull();
+  });
+
+  it("leaves an image paste alone when the clipboard also carries text", () => {
+    fixture = createFixture({ platform: PLATFORMS.yuanbao });
+    const editor = fixture.textarea;
+    editor.value = "前缀";
+
+    const event = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(event, "clipboardData", {
+      value: {
+        files: [
+          new File([new Uint8Array([137, 80, 78, 71])], "shot.png", {
+            type: "image/png",
+          }),
+        ],
+        types: ["Files", "text/plain", "text/html"],
+        getData: (type: string): string =>
+          type === "text/html"
+            ? '<img src="https://example.com/shot.png">'
+            : "https://example.com/shot.png",
+      },
+    });
+    editor.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(editor.value).toBe("前缀");
+    expect(fixture.files.activeFileCount()).toBe(0);
+  });
+
+  it("keeps an image paste out of the beforeinput takeover", () => {
+    fixture = createFixture({ platform: PLATFORMS.yuanbao });
+
+    const event = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertFromPaste",
+    });
+    Object.defineProperty(event, "dataTransfer", {
+      value: {
+        files: [
+          new File([new Uint8Array([137, 80, 78, 71])], "shot.png", {
+            type: "image/png",
+          }),
+        ],
+        types: ["Files", "image/png"],
+        getData: (): string => "",
+      },
+    });
+    fixture.textarea.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(fixture.files.activeFileCount()).toBe(0);
+    expect(tray()).toBeNull();
+  });
+
+  it("leaves a long paste that also carries an image to the platform", () => {
+    fixture = createFixture({ platform: PLATFORMS.yuanbao });
+
+    const event = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(event, "clipboardData", {
+      value: {
+        files: [
+          new File([new Uint8Array([137, 80, 78, 71])], "shot.png", {
+            type: "image/png",
+          }),
+        ],
+        types: ["Files", "text/plain"],
+        getData: (type: string): string => (type === "text/plain" ? LONG_TEXT : ""),
+      },
+    });
+    fixture.textarea.dispatchEvent(event);
+
+    // The image outweighs the text takeover: converting the text would throw
+    // the attachment away without ever telling the user.
+    expect(event.defaultPrevented).toBe(false);
+    expect(fixture.files.activeFileCount()).toBe(0);
+  });
+
+  it("recognises a file that only shows up as a clipboard item", () => {
+    fixture = createFixture({ platform: PLATFORMS.yuanbao });
+
+    const event = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(event, "clipboardData", {
+      value: {
+        files: [],
+        types: ["text/plain"],
+        items: [{ kind: "file", type: "image/png" }],
+        getData: (type: string): string =>
+          type === "text/plain" ? "https://example.com/shot.png" : "",
+      },
+    });
+    fixture.textarea.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(fixture.files.activeFileCount()).toBe(0);
+  });
+
+  it("recognises a file that only shows up in the clipboard types", () => {
+    fixture = createFixture({ platform: PLATFORMS.yuanbao });
+
+    const event = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(event, "clipboardData", {
+      value: {
+        files: [],
+        types: ["Files", "text/plain"],
+        items: [],
+        getData: (type: string): string =>
+          type === "text/plain" ? "https://example.com/shot.png" : "",
+      },
+    });
+    fixture.textarea.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(fixture.files.activeFileCount()).toBe(0);
+  });
+});
