@@ -261,6 +261,7 @@ export function initializeEngine(): void {
     withSelfMutation,
     composer,
     state,
+    currentPlatform,
     isEngineDormant,
     composerTextLimit: currentPlatform.composerTextLimit ?? null,
     updateHudDashboard: () => hud?.updateHudDashboard(),

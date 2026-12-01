@@ -110,7 +110,11 @@ describe("send control lookup", () => {
 });
 
 describe("atomic text insertion", () => {
-  it("replaces the whole editable with the requested text", () => {
+  it("writes one paragraph per line into a paragraph editor", () => {
+    // Quill (Yuanbao's `ql-editor`) describes its document as one block per
+    // line. A single `white-space: pre-wrap` div instead leaves the editor's
+    // line model contradicting its DOM, which misplaces the next Shift+Enter
+    // break and lets the next Backspace delete a whole blank line.
     const editor = createEditor();
     document.body.append(editor);
     const composer = createComposerUtils({
@@ -119,7 +123,86 @@ describe("atomic text insertion", () => {
 
     composer.insertTextAtomic(editor, "第一段\n第二段");
 
-    expect(editor.textContent).toBe("第一段\n第二段");
+    const paragraphs = Array.from(editor.children);
+    expect(paragraphs.map((node) => node.tagName)).toEqual(["P", "P"]);
+    expect(paragraphs.map((node) => node.textContent)).toEqual([
+      "第一段",
+      "第二段",
+    ]);
+  });
+
+  it("keeps a blank line as the editor's own empty paragraph", () => {
+    const editor = createEditor();
+    document.body.append(editor);
+    const composer = createComposerUtils({
+      currentPlatform: PLATFORMS.yuanbao,
+    });
+
+    composer.insertTextAtomic(editor, "第一段\n\n第三段");
+
+    const paragraphs = Array.from(editor.children);
+    expect(paragraphs).toHaveLength(3);
+    expect(paragraphs[1].innerHTML).toBe("<br>");
+  });
+
+  it("clears a paragraph editor to a single empty paragraph", () => {
+    const editor = createEditor();
+    document.body.append(editor);
+    const composer = createComposerUtils({
+      currentPlatform: PLATFORMS.yuanbao,
+    });
+
+    composer.insertTextAtomic(editor, "");
+
+    expect(editor.children).toHaveLength(1);
+    expect(editor.firstElementChild?.tagName).toBe("P");
+    expect(editor.textContent).toBe("");
+  });
+
+  it("offers a paragraph editor paragraph markup, never raw newlines", () => {
+    // Chrome's `insertHTML` runs through the host's own paste pipeline, so the
+    // markup decides the blots the editor ends up with. Paragraphs map back to
+    // paragraphs; a pre-wrap div with embedded newline characters would not.
+    const editor = createEditor();
+    document.body.append(editor);
+    const commands: string[] = [];
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: (command: string, _show: boolean, value?: string) => {
+        commands.push(`${command}:${value ?? ""}`);
+        return false;
+      },
+    });
+
+    try {
+      const composer = createComposerUtils({
+        currentPlatform: PLATFORMS.yuanbao,
+      });
+      composer.insertTextAtomic(editor, "第一段\n\n第三段");
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
+
+    const insertHtml = commands.find((call) => call.startsWith("insertHTML:"));
+    expect(insertHtml).toBe("insertHTML:<p>第一段</p><p><br></p><p>第三段</p>");
+  });
+
+  it("collapses the caret to the end instead of leaving it selecting everything", () => {
+    // A host that ignores the commands keeps the applier's select-all range;
+    // its next Shift+Enter then breaks at the top of the document and the next
+    // Backspace deletes the leading block.
+    const editor = createEditor();
+    document.body.append(editor);
+    const composer = createComposerUtils({
+      currentPlatform: PLATFORMS.yuanbao,
+    });
+
+    composer.insertTextAtomic(editor, "第一段\n第二段");
+
+    const selection = window.getSelection();
+    expect(selection?.rangeCount).toBe(1);
+    expect(selection?.isCollapsed).toBe(true);
+    expect(selection?.anchorNode).toBe(editor.lastElementChild);
   });
 
   it("recognizes a stop control and an ordinary send control", () => {
