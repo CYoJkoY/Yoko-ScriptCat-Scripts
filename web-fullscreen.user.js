@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Fullscreen Button
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.0.7
+// @version      1.0.8
 // @description  给只有全屏按钮的视频播放器补一个网页全屏按钮，并把它动态插在全屏按钮前面；网页全屏只铺满浏览器视口，不进入系统全屏。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@main/dist/web-fullscreen.user.js
@@ -258,6 +258,67 @@
     "aria-hidden"
   ]);
   var BUTTON_STATE_CLASS_PATTERN = /^(?:.*[-_])?(?:is-)?(?:active|selected|checked|current|disabled|hidden|focused|on)$/iu;
+
+  // scripts/web-fullscreen/src/core/startWhenVideoAppears.ts
+  function startWhenVideoAppears(doc, onVideo) {
+    const view = doc.defaultView;
+    if (view === null) return () => void 0;
+    let started = false;
+    let disposed = false;
+    const watchedRoots = /* @__PURE__ */ new Set();
+    function findVideo(root) {
+      if (root instanceof Element && root.localName === "video") {
+        return root;
+      }
+      const video = root.querySelector("video");
+      if (video !== null) return video;
+      for (const element of root.querySelectorAll("*")) {
+        if (element.shadowRoot === null) continue;
+        const shadowVideo = findVideo(element.shadowRoot);
+        if (shadowVideo !== null) return shadowVideo;
+      }
+      return null;
+    }
+    const observer = new view.MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.nodeType !== 1 && node.nodeType !== 11) continue;
+          watchShadowRoots(node);
+          if (findVideo(node) !== null) {
+            start();
+            return;
+          }
+        }
+      }
+    });
+    function watchRoot(root) {
+      if (watchedRoots.has(root)) return;
+      watchedRoots.add(root);
+      observer.observe(root, { childList: true, subtree: true });
+      watchShadowRoots(root);
+    }
+    function watchShadowRoots(root) {
+      const elements = root instanceof Element ? [root, ...root.querySelectorAll("*")] : root.querySelectorAll("*");
+      for (const element of elements) {
+        if (element.shadowRoot !== null) watchRoot(element.shadowRoot);
+      }
+    }
+    function stop() {
+      if (disposed) return;
+      disposed = true;
+      observer.disconnect();
+      watchedRoots.clear();
+    }
+    function start() {
+      if (started || disposed) return;
+      started = true;
+      stop();
+      onVideo();
+    }
+    watchRoot(doc);
+    if (findVideo(doc) !== null) start();
+    return stop;
+  }
 
   // shared/utils/debounce.ts
   function createDebounced(task, options) {
@@ -1968,12 +2029,13 @@
 
   // scripts/web-fullscreen/src/index.ts
   var installed = false;
+  var waitingForVideo = false;
   var rootWatcher = null;
   function bootstrap() {
-    if (installed) return;
+    if (installed || waitingForVideo) return;
     const root = document.documentElement;
     if (root === null) {
-      if (rootWatcher === null && typeof MutationObserver === "function") {
+      if (rootWatcher === null) {
         rootWatcher = new MutationObserver(bootstrap);
         rootWatcher.observe(document, { childList: true });
       }
@@ -1981,14 +2043,18 @@
       document.addEventListener("DOMContentLoaded", bootstrap);
       return;
     }
-    installed = true;
-    rootWatcher?.disconnect();
-    rootWatcher = null;
     document.removeEventListener("readystatechange", bootstrap);
     document.removeEventListener("DOMContentLoaded", bootstrap);
+    rootWatcher?.disconnect();
+    rootWatcher = null;
     if (root.hasAttribute(SCRIPT_MARKER_ATTRIBUTE)) return;
-    root.setAttribute(SCRIPT_MARKER_ATTRIBUTE, "");
-    installWebFullscreen(document);
+    waitingForVideo = true;
+    startWhenVideoAppears(document, () => {
+      installed = true;
+      waitingForVideo = false;
+      document.documentElement?.setAttribute(SCRIPT_MARKER_ATTRIBUTE, "");
+      installWebFullscreen(document);
+    });
   }
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", bootstrap, { once: true });
