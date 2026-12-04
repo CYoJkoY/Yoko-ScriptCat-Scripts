@@ -1,20 +1,21 @@
 import { SCRIPT_MARKER_ATTRIBUTE } from "./config";
+import { startWhenVideoAppears } from "./core/startWhenVideoAppears";
 import { installWebFullscreen } from "./install";
 
 let installed = false;
+let waitingForVideo = false;
 let rootWatcher: MutationObserver | null = null;
 
 /**
- * The script is matched on every page, not only where a video happens to be
- * present, so bootstrapping may not depend on page content. A document that is
- * still being built (blank frames, `document.write` pages) has no root element
- * yet; wait for it instead of giving up and leaving that page uncovered.
+ * Keep only a small DOM watcher on pages without video. Start the fullscreen
+ * installer after a video appears, including videos rendered after navigation
+ * or inside an open shadow root.
  */
 function bootstrap(): void {
-  if (installed) return;
+  if (installed || waitingForVideo) return;
   const root = document.documentElement;
   if (root === null) {
-    if (rootWatcher === null && typeof MutationObserver === "function") {
+    if (rootWatcher === null) {
       rootWatcher = new MutationObserver(bootstrap);
       rootWatcher.observe(document, { childList: true });
     }
@@ -22,14 +23,18 @@ function bootstrap(): void {
     document.addEventListener("DOMContentLoaded", bootstrap);
     return;
   }
-  installed = true;
-  rootWatcher?.disconnect();
-  rootWatcher = null;
   document.removeEventListener("readystatechange", bootstrap);
   document.removeEventListener("DOMContentLoaded", bootstrap);
+  rootWatcher?.disconnect();
+  rootWatcher = null;
   if (root.hasAttribute(SCRIPT_MARKER_ATTRIBUTE)) return;
-  root.setAttribute(SCRIPT_MARKER_ATTRIBUTE, "");
-  installWebFullscreen(document);
+  waitingForVideo = true;
+  startWhenVideoAppears(document, () => {
+    installed = true;
+    waitingForVideo = false;
+    document.documentElement?.setAttribute(SCRIPT_MARKER_ATTRIBUTE, "");
+    installWebFullscreen(document);
+  });
 }
 
 if (document.readyState === "loading") {

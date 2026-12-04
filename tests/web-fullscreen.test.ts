@@ -9,6 +9,7 @@ import { createWebFullscreenController } from "../scripts/web-fullscreen/src/cor
 import { findPlayerMatch } from "../scripts/web-fullscreen/src/core/detect";
 import { installFrameBridge } from "../scripts/web-fullscreen/src/core/frameBridge";
 import { createScrollLock } from "../scripts/web-fullscreen/src/core/scrollLock";
+import { startWhenVideoAppears } from "../scripts/web-fullscreen/src/core/startWhenVideoAppears";
 import { installWebFullscreen } from "../scripts/web-fullscreen/src/install";
 import meta from "../scripts/web-fullscreen/meta";
 import {
@@ -94,6 +95,55 @@ describe("player detection", () => {
     const match = findPlayerMatch(video);
     expect(match.mode).toBe("native");
     expect(match.root).toBe(video);
+  });
+});
+
+describe("video-gated bootstrap", () => {
+  it("starts immediately when a video is already present", () => {
+    document.body.append(document.createElement("video"));
+    const onVideo = vi.fn();
+
+    cleanups.push(startWhenVideoAppears(document, onVideo));
+
+    expect(onVideo).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a video before starting the fullscreen installer", async () => {
+    const onVideo = vi.fn();
+    cleanups.push(startWhenVideoAppears(document, onVideo));
+
+    expect(onVideo).not.toHaveBeenCalled();
+
+    document.body.append(document.createElement("video"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(onVideo).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops watching when disposed before a video appears", async () => {
+    const onVideo = vi.fn();
+    const dispose = startWhenVideoAppears(document, onVideo);
+    dispose();
+
+    document.body.append(document.createElement("video"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(onVideo).not.toHaveBeenCalled();
+  });
+
+  it("detects videos added later inside an open shadow root", async () => {
+    const host = document.createElement("div");
+    const shadowRoot = host.attachShadow({ mode: "open" });
+    document.body.append(host);
+    const onVideo = vi.fn();
+    cleanups.push(startWhenVideoAppears(document, onVideo));
+
+    expect(onVideo).not.toHaveBeenCalled();
+
+    shadowRoot.append(document.createElement("video"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(onVideo).toHaveBeenCalledTimes(1);
   });
 });
 
