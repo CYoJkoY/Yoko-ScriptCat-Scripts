@@ -740,6 +740,165 @@ describe("sidebar hover peek", () => {
   });
 
   /**
+   * A pointer crossing the gap between a row menu and its submenu fires moves
+   * on the page, not on either menu. A user who pauses in that gap is still
+   * using the menu, so the hide that the gap armed must find the pointer in
+   * the corridor next to a layer the peek already adopted.
+   */
+  it("keeps the peek when the pointer pauses in the gap beside a menu", () => {
+    const instance = start();
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+
+    const row = document.getElementById("history");
+    if (!(row instanceof HTMLElement)) throw new Error("missing history row");
+    stubNodeRect(row, 248, 32, 0);
+    const chat = document.getElementById("chat");
+    if (!(chat instanceof HTMLElement)) throw new Error("missing chat");
+    const menu = document.createElement("div");
+    menu.style.position = "absolute";
+    stubNodeRect(menu, 180, 120, 300);
+    const entry = document.createElement("button");
+    entry.textContent = "Move to";
+    menu.appendChild(entry);
+    document.body.appendChild(menu);
+    const restoreEntry = stubHit(entry);
+
+    try {
+      dispatchPointer("pointerover", row, null, "mouse", 40, 100);
+      dispatchPointer("pointerout", row, entry, "mouse", 248, 100);
+
+      const restoreGap = stubHit(chat);
+      try {
+        dispatchPointerMove(280, 100, chat);
+      } finally {
+        restoreGap();
+      }
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS * 3);
+      expect(instance.isPeeking()).toBe(true);
+
+      dispatchPointer("pointerover", entry, row, "mouse", 300, 100);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+      expect(instance.isPeeking()).toBe(true);
+    } finally {
+      restoreEntry();
+      menu.remove();
+    }
+  });
+
+  /**
+   * Sites pre-mount a row's menu in its final position and only fade it in, so
+   * the peek records it as a popover the page already owned before it was ever
+   * painted. When the same box opens, walking into it is still the peek.
+   */
+  it("adopts a row menu the site parked transparent before the peek", () => {
+    const instance = start();
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.style.position = "absolute";
+    menu.style.opacity = "0";
+    stubNodeRect(menu, 180, 120, 300);
+    const entry = document.createElement("button");
+    entry.textContent = "Rename";
+    menu.appendChild(entry);
+    document.body.appendChild(menu);
+
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+    expect(instance.isPeeking()).toBe(true);
+
+    const row = document.getElementById("history");
+    if (!(row instanceof HTMLElement)) throw new Error("missing history row");
+    stubNodeRect(row, 248, 32, 0);
+    menu.style.opacity = "1";
+    const restore = stubHit(entry);
+
+    try {
+      dispatchPointer("pointerover", row, null, "mouse", 40, 100);
+      dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
+      dispatchPointer("pointerover", entry, row, "mouse", 310, 100);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+      expect(instance.isPeeking()).toBe(true);
+    } finally {
+      restore();
+      menu.remove();
+    }
+  });
+
+  /**
+   * The same parking trick leaves the menu laid out past the viewport. It is
+   * not a box the user can see, so it must not be recorded as the page's own.
+   */
+  it("adopts a row menu the site parked off screen before the peek", () => {
+    const instance = start();
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.style.position = "absolute";
+    stubNodeRect(menu, 180, 120, 2000);
+    const entry = document.createElement("button");
+    entry.textContent = "Rename";
+    menu.appendChild(entry);
+    document.body.appendChild(menu);
+
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+
+    const row = document.getElementById("history");
+    if (!(row instanceof HTMLElement)) throw new Error("missing history row");
+    stubNodeRect(row, 248, 32, 0);
+    stubNodeRect(menu, 180, 120, 300);
+    const restore = stubHit(entry);
+
+    try {
+      dispatchPointer("pointerover", row, null, "mouse", 40, 100);
+      dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
+      dispatchPointer("pointerover", entry, row, "mouse", 310, 100);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+      expect(instance.isPeeking()).toBe(true);
+    } finally {
+      restore();
+      menu.remove();
+    }
+  });
+
+  /**
+   * A menu that was already on screen when the peek opened is normally page
+   * chrome, but the pointer walking out of the panel into that exact box names
+   * it as the peek's. Geometry still has to agree, so a dialog across the app
+   * stays the page's own.
+   */
+  it("adopts the box a departure from the peek walks into", () => {
+    const instance = start();
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.style.position = "absolute";
+    stubNodeRect(menu, 180, 120, 300);
+    const entry = document.createElement("button");
+    entry.textContent = "Rename";
+    menu.appendChild(entry);
+    document.body.appendChild(menu);
+
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+
+    const row = document.getElementById("history");
+    if (!(row instanceof HTMLElement)) throw new Error("missing history row");
+    stubNodeRect(row, 248, 32, 0);
+    const restore = stubHit(entry);
+
+    try {
+      dispatchPointer("pointerover", row, null, "mouse", 40, 100);
+      dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
+      dispatchPointer("pointerover", entry, row, "mouse", 310, 100);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+      expect(instance.isPeeking()).toBe(true);
+    } finally {
+      restore();
+      menu.remove();
+    }
+  });
+
+  /**
    * Page chrome is often a fixed wrapper that does not contain the rail. It is
    * not a flyout: adopting it would keep the panel open for as long as the
    * pointer moved around the app.
