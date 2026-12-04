@@ -4,7 +4,6 @@ import {
   SIDEBAR_PEEK_ATTRIBUTE,
   SIDEBAR_PEEK_CLICK_RELEASE_MS,
   SIDEBAR_PEEK_HIDE_DELAY_MS,
-  SIDEBAR_PEEK_HANDOFF_MS,
   SIDEBAR_PEEK_HOLD_ATTRIBUTE,
   SIDEBAR_PEEK_KEYBOARD_FOCUS_MS,
   SIDEBAR_PEEK_NAVIGATION_COLLAPSE_MS,
@@ -661,7 +660,7 @@ describe("sidebar hover peek", () => {
       dispatchPointer("pointerover", row, null, "mouse", 40, 100);
       dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
       dispatchPointer("pointerover", entry, row, "mouse", 300, 100);
-      vi.advanceTimersByTime(SIDEBAR_PEEK_HANDOFF_MS + 200);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS * 4);
       expect(instance.isPeeking()).toBe(true);
 
       const restoreSub = stubHit(subEntry);
@@ -715,7 +714,7 @@ describe("sidebar hover peek", () => {
       dispatchPointer("pointerover", row, null, "mouse", 40, 100);
       dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
       dispatchPointer("pointerover", entry, row, "mouse", 300, 100);
-      vi.advanceTimersByTime(SIDEBAR_PEEK_HANDOFF_MS + 200);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS * 4);
 
       const restoreGap = stubHit(chat);
       try {
@@ -772,8 +771,81 @@ describe("sidebar hover peek", () => {
     }
   });
 
-  /** A flyout that shows up long after the hover belongs to the page. */
-  it("does not adopt a flyout the pointer reached long after the hover", () => {
+  /**
+   * The row menu is mounted beside the panel, not over the pointer, so
+   * adjacency to the box the peek paints is what ties it to the peek. Elapsed
+   * time plays no part: a menu the user reads for a while is still the menu.
+   */
+  it("keeps the peek on a row menu painted just past the panel", () => {
+    const instance = start();
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+
+    const row = document.getElementById("history");
+    if (!(row instanceof HTMLElement)) throw new Error("missing history row");
+    stubNodeRect(row, 248, 32, 0);
+    const menu = document.createElement("div");
+    menu.style.position = "absolute";
+    stubNodeRect(menu, 180, 120, 252);
+    const entry = document.createElement("button");
+    entry.textContent = "Rename";
+    menu.appendChild(entry);
+    document.body.appendChild(menu);
+    const restore = stubHit(entry);
+
+    try {
+      dispatchPointer("pointerover", row, null, "mouse", 40, 100);
+      dispatchPointer("pointerout", row, entry, "mouse", 600, 400);
+      dispatchPointer("pointerover", entry, row, "mouse", 600, 400);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+      expect(instance.isPeeking()).toBe(true);
+    } finally {
+      restore();
+      menu.remove();
+    }
+  });
+
+  /**
+   * A menu the site paints away from both the panel and the pointer is page
+   * chrome: adopting it would hold the peek open from across the app.
+   */
+  it("does not adopt a flyout painted away from the panel", () => {
+    const instance = start();
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+
+    const row = document.getElementById("history");
+    if (!(row instanceof HTMLElement)) throw new Error("missing history row");
+    stubNodeRect(row, 248, 32, 0);
+    const chat = document.getElementById("chat");
+    if (!(chat instanceof HTMLElement)) throw new Error("missing chat");
+    const menu = document.createElement("div");
+    menu.style.position = "absolute";
+    stubNodeRect(menu, 180, 120, 340);
+    const entry = document.createElement("button");
+    menu.appendChild(entry);
+    document.body.appendChild(menu);
+    const restore = stubHit(entry);
+
+    try {
+      dispatchPointer("pointerover", row, null, "mouse", 40, 100);
+      dispatchPointer("pointerout", row, chat, "mouse", 600, 400);
+      dispatchPointer("pointerover", chat, row, "mouse", 600, 400);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+      expect(instance.isPeeking()).toBe(false);
+    } finally {
+      restore();
+      menu.remove();
+    }
+  });
+
+  /**
+   * Sites mount the row menu from their own handler, so the menu can appear
+   * under a pointer that never moves again. That arrival names no element and
+   * arms no timer: only the departure from the row mentions the menu, and the
+   * box under the cursor has to carry the peek from there.
+   */
+  it("keeps the peek on a menu mounted under the resting pointer", () => {
     const instance = start();
     hoverButton();
     vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
@@ -782,21 +854,20 @@ describe("sidebar hover peek", () => {
     if (!(row instanceof HTMLElement)) throw new Error("missing history row");
     stubNodeRect(row, 248, 32, 0);
     dispatchPointer("pointerover", row, null, "mouse", 40, 100);
-    vi.advanceTimersByTime(SIDEBAR_PEEK_HANDOFF_MS + 200);
 
     const menu = document.createElement("div");
     menu.style.position = "absolute";
-    stubNodeRect(menu, 180, 120, 300);
+    stubNodeRect(menu, 200, 120, 0);
     const entry = document.createElement("button");
+    entry.textContent = "Rename";
     menu.appendChild(entry);
     document.body.appendChild(menu);
     const restore = stubHit(entry);
 
     try {
-      dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
-      dispatchPointer("pointerover", entry, row, "mouse", 300, 100);
+      dispatchPointer("pointerout", row, entry, "mouse", 40, 100);
       vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
-      expect(instance.isPeeking()).toBe(false);
+      expect(instance.isPeeking()).toBe(true);
     } finally {
       restore();
       menu.remove();
