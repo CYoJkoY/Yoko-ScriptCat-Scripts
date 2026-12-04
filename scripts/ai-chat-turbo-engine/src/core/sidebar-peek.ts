@@ -120,14 +120,21 @@ const POPOVER_SELECTOR = [
 const POPOVER_RECHECK_MS = 400;
 
 /**
- * How long after the pointer last rested on the peek a flyout it mounts still
- * belongs to that peek. History row menus are mounted next to the panel,
- * outside the rail's own subtree, and most sites annotate them with no role at
- * all, so the hand-off from a rail row into that menu is the only reliable
- * link between them. The window is bounded because a flyout the user walks
- * into long afterwards belongs to the page, not to the hover that ended.
+ * How far outside the panel a flyout's box may sit and still belong to the
+ * peek. History row menus are mounted beside the panel, outside the rail's own
+ * subtree, and most sites annotate them with no role at all, so neither the
+ * rail subtree nor the popover selectors find them. Distance is what separates
+ * them from a dialog the page opened elsewhere: the menu hangs off a row, so it
+ * lands within this margin of the box the peek actually paints.
  */
-export const SIDEBAR_PEEK_HANDOFF_MS = 500;
+export const SIDEBAR_PEEK_ADOPT_MARGIN_PX = 32;
+
+/**
+ * A floating box at least this wide, measured against the viewport, is page
+ * chrome rather than a flyout: an app shell, a scrim, a chat header. Left in,
+ * walking from the panel into the chat column would hold the peek there.
+ */
+export const SIDEBAR_PEEK_ADOPT_MAX_WIDTH_RATIO = 0.6;
 
 /**
  * Minimum gap between pointer-move probes. The hover intent delay is longer
@@ -355,15 +362,6 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
    * Hovering one is hovering the peek, however far from the rail it is painted.
    */
   const peekLayers = new Set<HTMLElement>();
-  /** When the pointer last rested on the rail or on an adopted layer. */
-  let lastPeekPointerMs = Number.NEGATIVE_INFINITY;
-  /**
-   * When the pointer last walked off an adopted layer. The submenu a row menu
-   * opens is often portaled into a sibling wrapper a few pixels away, so the
-   * event that names it can arrive from the gap between the two boxes instead
-   * of from the menu itself. That departure is the hand-off.
-   */
-  let lastLayerExitMs = Number.NEGATIVE_INFINITY;
 
   const hasRail = sidebarSelectors.length > 0;
 
@@ -740,8 +738,6 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     rescanNeeded = false;
     preexistingPopovers.clear();
     peekLayers.clear();
-    lastPeekPointerMs = Number.NEGATIVE_INFINITY;
-    lastLayerExitMs = Number.NEGATIVE_INFINITY;
     const node = active;
     if (node === null) return;
     active = null;
@@ -1800,7 +1796,7 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     if (typeof doc.elementFromPoint !== "function") return null;
     const hit = doc.elementFromPoint(pointerX, pointerY);
     if (!(hit instanceof Element)) return null;
-    return peekLayerAt(hit) ?? popoverFor(hit);
+    return peekLayerAt(hit) ?? adoptPeekLayer(hit) ?? popoverFor(hit);
   }
 
   /**
@@ -1892,17 +1888,98 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
   }
 
   /**
-   * Adopt the out-of-flow wrapper the pointer just walked into from the peek.
-   * Page content is laid out in flow, and a wrapper that holds the rail is the
-   * app shell rather than a menu: both are rejected, so only a floating box
-   * the pointer reached straight from the panel becomes part of it. The
-   * outermost such ancestor wins, which is what lets a submenu hang off the
-   * menu that opened it and still count.
+   * The patch of screen the peek paints, in boxes: the rail's live box, the box
+   * it was last drawn at, every inner shell the panel was stretched through,
+   * and every layer already adopted. A flyout hangs off a row inside one of
+   * these, so touching this region is what identifies it as the peek's.
    */
-  function adoptPeekLayer(
-    target: Element,
-    fromLayer = false,
-  ): HTMLElement | null {
+  function panelRegionRects(rail: HTMLElement): ScreenBox[] {
+    const boxes: ScreenBox[] = [];
+    const add = (box: ScreenBox): void => {
+      if (box.right - box.left <= 0 || box.bottom - box.top <= 0) return;
+      boxes.push(box);
+    };
+    // The rail's own box is only as wide as the site left it, so the band the
+    // peek paints is the rail's box grown by the peek away from its edge.
+    const live = rail.getBoundingClientRect();
+    const reach = Math.max(live.width, activePeekWidth);
+    const top = live.height > 0 ? live.top : 0;
+    const bottom = live.height > 0 ? live.bottom : viewportHeightOf(rail);
+    add(
+      activeSide === "right"
+        ? { left: live.right - reach, right: live.right, top, bottom }
+        : { left: live.left, right: live.left + reach, top, bottom },
+    );
+    if (peekBand !== null) boxes.push(peekBand);
+    for (const shell of shellTargets) {
+      const box = shell.node.getBoundingClientRect();
+      add({
+        left: box.left,
+        right: box.right,
+        top: box.top,
+        bottom: box.bottom,
+      });
+    }
+    for (const layer of peekLayers) {
+      if (!layer.isConnected) {
+        peekLayers.delete(layer);
+        continue;
+      }
+      const box = layer.getBoundingClientRect();
+      add({
+        left: box.left,
+        right: box.right,
+        top: box.top,
+        bottom: box.bottom,
+      });
+    }
+    return boxes;
+  }
+
+  /** Whether a flyout's box sits against the region the peek paints. */
+  function rectTouchesRegion(rect: ScreenBox, region: ScreenBox[]): boolean {
+    return region.some(
+      (box) =>
+        rect.left <= box.right + SIDEBAR_PEEK_ADOPT_MARGIN_PX &&
+        rect.right >= box.left - SIDEBAR_PEEK_ADOPT_MARGIN_PX &&
+        rect.top <= box.bottom + SIDEBAR_PEEK_ADOPT_MARGIN_PX &&
+        rect.bottom >= box.top - SIDEBAR_PEEK_ADOPT_MARGIN_PX,
+    );
+  }
+
+  /**
+   * A menu the site mounts while the pointer rests on a row appears under that
+   * pointer and fires no move of its own, so the box the cursor is inside
+   * counts as the peek's even when the site parked it away from the panel.
+   */
+  function boxHoldsCursor(box: ScreenBox): boolean {
+    if (!Number.isFinite(pointerX) || !Number.isFinite(pointerY)) return false;
+    return (
+      pointerX >= box.left &&
+      pointerX <= box.right &&
+      pointerY >= box.top &&
+      pointerY <= box.bottom
+    );
+  }
+
+  /**
+   * Adopt the floating box the pointer reached from the panel: a history row
+   * menu, or the submenu that hangs off that menu.
+   *
+   * Page content is laid out in flow and a wrapper that holds the rail is the
+   * app shell, so only an out-of-flow box (or one carrying a popup role) that
+   * is narrow enough to be a flyout and lands within reach of the panel can
+   * join the peek. "Within reach" is either adjacency to the box the peek
+   * paints, which is how a menu mounted beside the panel is found, or the box
+   * the pointer is inside, which is how a menu mounted under a resting cursor
+   * is found. The outermost such ancestor wins, which is what lets a submenu
+   * hang off the menu that opened it and still count.
+   *
+   * Placement decides this, never elapsed time. A row menu that a site mounts
+   * under a resting cursor produces no pointer event of its own, and a budget
+   * measured from the pointer's last move dropped exactly that menu.
+   */
+  function adoptPeekLayer(target: Element): HTMLElement | null {
     const known = peekLayerAt(target);
     if (known !== null) return known;
     const doc = boundDocument;
@@ -1914,18 +1991,6 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     // is still the best answer for "which wrapper belongs to the page shell"
     // even when the current selector no longer resolves it.
     const rail = resolvedRail ?? active;
-    if (!fromLayer) {
-      const now = performance.now();
-      // A flyout reached straight off the rail belongs to the hover that
-      // opened it; one reached off an adopted menu belongs to that menu, no
-      // matter how long the pointer rested on it before asking for the
-      // submenu.
-      const handedOffFromPeek =
-        now - lastPeekPointerMs <= SIDEBAR_PEEK_HANDOFF_MS;
-      const handedOffFromLayer =
-        now - lastLayerExitMs <= SIDEBAR_PEEK_HANDOFF_MS;
-      if (!handedOffFromPeek && !handedOffFromLayer) return null;
-    }
     const candidates: HTMLElement[] = [];
     for (
       let node: Element | null = target;
@@ -1949,21 +2014,29 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
         candidates.push(node);
       }
     }
+    if (candidates.length === 0) return null;
+    const region = panelRegionRects(rail);
     for (let index = candidates.length - 1; index >= 0; index -= 1) {
       const layer = candidates[index] as HTMLElement;
       // A menu the page already had on screen is the page's own, and a wrapper
       // it closed is not the one the pointer is using.
       if (isPreexistingPopover(layer)) continue;
       if (!isVisiblePopover(layer, view)) continue;
-      // A viewport-sized fixed wrapper is the page chrome, not a flyout. Left
-      // in, walking from the rail into the chat column would keep the panel
-      // open for as long as the pointer moved there.
       const rect = layer.getBoundingClientRect();
       if (
         view.innerWidth > 0 &&
-        view.innerHeight > 0 &&
-        rect.width >= view.innerWidth * 0.7 &&
-        rect.height >= view.innerHeight * 0.6
+        rect.width >= view.innerWidth * SIDEBAR_PEEK_ADOPT_MAX_WIDTH_RATIO
+      ) {
+        continue;
+      }
+      if (
+        !rectTouchesRegion(rect, region) &&
+        !boxHoldsCursor({
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+        })
       ) {
         continue;
       }
@@ -2021,7 +2094,10 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
       if (current.contains(hit) || rail.contains(hit)) return true;
       // A row menu or a submenu the peek adopted is painted outside the rail
       // but is still the peek: hovering it is not leaving the panel.
-      if (peekLayerAt(hit) !== null) return true;
+      // A menu can also be mounted directly under a resting cursor, which
+      // fires no pointer event of its own, so the box under the pointer is
+      // adopted here instead of only being looked up.
+      if ((peekLayerAt(hit) ?? adoptPeekLayer(hit)) !== null) return true;
       // Gemini and Grok open through their own toggle, which sits outside the
       // rail. The pointer still rests on the control that opened the panel, so
       // the peek must not close underneath it.
@@ -2066,7 +2142,6 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
       // A flyout the pointer just walked into from the panel is part of the
       // peek from here on, so hide nothing and keep the deadline unarmed.
       if (adoptPeekLayer(target) !== null) {
-        lastPeekPointerMs = performance.now();
         cancelHide();
         return;
       }
@@ -2075,7 +2150,6 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
       if (pointerReturnedToPeek()) cancelHide();
       return;
     }
-    lastPeekPointerMs = performance.now();
     if (active === rail) {
       liftInert(rail);
       if (rescanNeeded) {
@@ -2102,7 +2176,6 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     if (target instanceof Element) {
       const overRail = railFor(target);
       if (overRail !== null) {
-        lastPeekPointerMs = performance.now();
         // A move that already lands on the rail is the strongest form of the
         // same intent. Waiting for pointerover loses the first approach when
         // the rail sits under a transparent overlay, when its box is zero
@@ -2115,7 +2188,6 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     // A flyout a site re-renders under the resting pointer arrives here as a
     // move rather than a pointerover; it is still the peek.
     if (target instanceof Element && adoptPeekLayer(target) !== null) {
-      lastPeekPointerMs = performance.now();
       cancelHide();
       return;
     }
@@ -2214,16 +2286,11 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
       // row menu, so that departure arms the grace here.
       const layer = peekLayerAt(target);
       if (layer === null || active === null) return;
-      lastLayerExitMs = performance.now();
       if (related instanceof Element && ownedByPeek(related)) return;
       // Walking from the row menu into the submenu it opens is still the
       // peek: adopt the box the pointer is heading into instead of arming a
       // hide the pointer is about to outrun.
-      if (
-        related instanceof Element &&
-        adoptPeekLayer(related, true) !== null
-      ) {
-        lastPeekPointerMs = performance.now();
+      if (related instanceof Element && adoptPeekLayer(related) !== null) {
         cancelHide();
         return;
       }
@@ -2231,6 +2298,13 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
       return;
     }
     if (related instanceof Element && ownedByPeek(related)) return;
+    // The box the pointer is heading into may be a flyout the page has not
+    // given a pointer event yet: adopt it so the hide that follows finds the
+    // pointer inside the peek.
+    if (related instanceof Element && adoptPeekLayer(related) !== null) {
+      cancelHide();
+      return;
+    }
     scheduleHide(rail);
   }
 
@@ -2275,7 +2349,13 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     const target = event.target;
     if (!(target instanceof Element)) return;
     // A row menu the peek adopted is pressed as part of the panel.
-    if (!rail.contains(target) && peekLayerAt(target) === null) return;
+    if (
+      !rail.contains(target) &&
+      peekLayerAt(target) === null &&
+      adoptPeekLayer(target) === null
+    ) {
+      return;
+    }
     if (keepsPeek(target)) return;
     const anchor = target.closest("a[href]");
     const view = rail.ownerDocument.defaultView;
@@ -2344,7 +2424,9 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     // the site portals that menu outside the rail.
     if (
       active !== null &&
-      (peekLayerAt(target) !== null || popoverFor(target) !== null)
+      (peekLayerAt(target) !== null ||
+        adoptPeekLayer(target) !== null ||
+        popoverFor(target) !== null)
     ) {
       cancelHide();
       // The click may close the menu or keep it open for another choice; the
