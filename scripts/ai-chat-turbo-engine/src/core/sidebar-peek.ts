@@ -113,6 +113,8 @@ const POPOVER_SELECTOR = [
   '[role="dialog"]',
   ".ant-dropdown",
   ".ant-modal-root",
+  ".yb-dropdown",
+  ".yb-dropdown__submenu-wrapper",
   "[data-radix-popper-content-wrapper]",
 ].join(", ");
 
@@ -2624,6 +2626,7 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
    */
   function keepsPeek(target: Element): boolean {
     if (
+      target.closest(POPOVER_SELECTOR) !== null ||
       target.closest(
         'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="menu"], [role="dialog"], [aria-haspopup], [aria-expanded]',
       ) !== null
