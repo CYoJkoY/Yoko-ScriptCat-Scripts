@@ -2917,11 +2917,7 @@ describe("sidebar peek native expansion", () => {
     const entry = document.createElement("button");
     menu.appendChild(entry);
     document.body.appendChild(menu);
-    const restore = () => {
-      const restoreEntryHit = stubHit(entry);
-      restoreEntryHit();
-      restoreRailHit();
-    };
+    const restoreEntryHit = stubHit(entry);
 
     try {
       dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
@@ -2930,7 +2926,8 @@ describe("sidebar peek native expansion", () => {
       expect(openSpy).toHaveBeenCalledTimes(2);
       expect(peek.isPeeking()).toBe(true);
     } finally {
-      restore();
+      restoreEntryHit();
+      restoreRailHit();
       menu.remove();
     }
   });
@@ -2984,6 +2981,96 @@ describe("sidebar peek instant release", () => {
     // The dropdown the press produced is the user still working in the panel.
     expect(instance.isPeeking()).toBe(true);
     expect(rail().style.getPropertyValue(SIDEBAR_PEEK_WIDTH_VAR)).not.toBe("");
+  });
+
+  it.each(["mounted on click", "already mounted"])(
+    "keeps the peek after Yuanbao opens its roleless menu (%s)",
+    (mounting) => {
+      const popup = document.createElement("div");
+      popup.className = "t-popup";
+      popup.style.position = "absolute";
+      popup.innerHTML = `
+        <div class="t-popup__content yb-dropdown">
+          <div class="yb-dropdown__menu">
+            <div class="yb-dropdown__menu-inner">
+              <li class="yb-dropdown__item">Move to group</li>
+            </div>
+          </div>
+        </div>
+      `;
+      const dropdown = popup.querySelector(".yb-dropdown")!;
+      const entry = popup.querySelector("li")!;
+      stubNodeRect(popup, 143, 248, 202);
+      stubNodeRect(dropdown, 143, 240, 202);
+      if (mounting === "already mounted") {
+        dropdown.setAttribute("style", "display: none");
+        document.body.append(popup);
+      }
+
+      const instance = start();
+      hoverButton();
+      vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+
+      const trigger = document.createElement("div");
+      trigger.className = "yb-recent-conv-list__dropdown-trigger";
+      trigger.setAttribute("role", "button");
+      trigger.setAttribute("aria-label", "更多");
+      rail().append(trigger);
+      dispatchPointer("pointerdown", trigger);
+      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      document.body.append(popup);
+      dropdown.removeAttribute("style");
+
+      const restore = stubHit(entry);
+      try {
+        dispatchPointerMove(310, 100, entry);
+        vi.advanceTimersByTime(SIDEBAR_PEEK_CLICK_RELEASE_MS);
+        expect(instance.isPeeking()).toBe(true);
+        vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS + 500);
+        expect(instance.isPeeking()).toBe(true);
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it("keeps the peek on a Yuanbao submenu click and closes after leaving", () => {
+    const instance = start();
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+
+    const dropdown = document.createElement("div");
+    dropdown.className = "yb-dropdown";
+    dropdown.innerHTML = `
+      <div class="yb-dropdown__submenu-wrapper yb-dropdown__submenu-wrapper--right">
+        <div class="yb-dropdown__submenu">
+          <li class="yb-dropdown__item">New group</li>
+        </div>
+      </div>
+    `;
+    const submenu = dropdown.firstElementChild as HTMLElement;
+    submenu.style.position = "absolute";
+    const entry = submenu.querySelector("li")!;
+    stubNodeRect(dropdown, 143, 240, 202);
+    stubNodeRect(submenu, 120, 59, 338);
+    document.body.append(dropdown);
+    const restoreEntryHit = stubHit(entry);
+    let restoreOutsideHit: (() => void) | undefined;
+    try {
+      dispatchPointerMove(390, 30, entry);
+      dispatchPointer("pointerdown", entry);
+      entry.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      vi.advanceTimersByTime(SIDEBAR_PEEK_CLICK_RELEASE_MS + 500);
+      expect(instance.isPeeking()).toBe(true);
+
+      restoreOutsideHit = stubHit(document.body);
+      dispatchPointerMove(800, 500, document.body);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS + 500);
+      expect(instance.isPeeking()).toBe(false);
+    } finally {
+      restoreOutsideHit?.();
+      restoreEntryHit();
+    }
   });
 
   it("keeps the peek when the press opens a menu", () => {
