@@ -62,11 +62,29 @@ export interface SendInterceptUtils {
  */
 const IME_SETTLE_MS = 30;
 
+/**
+ * A `beforeinput` carries no modifier keys, so the paragraph break it
+ * describes can only be attributed to the keydown that produced it. Shift
+ * keeps the site's soft newline, and treating that break as a send cancels an
+ * edit Quill has already committed to its model: the next typed character
+ * then lands twice. The window only has to cover the same task as the
+ * keydown, and staying short keeps a genuine bypassed Enter sending.
+ */
+const SOFT_ENTER_CONTEXT_MS = 200;
+
 function isNodeLike(value: unknown): value is Node {
   return (
     typeof value === "object" &&
     value !== null &&
     typeof (value as Node).nodeType === "number"
+  );
+}
+
+function isEnterStroke(event: KeyboardEvent): boolean {
+  return (
+    event.key === "Enter" ||
+    event.code === "Enter" ||
+    event.code === "NumpadEnter"
   );
 }
 
@@ -93,6 +111,8 @@ export function createSendInterceptUtils(
 
   let composing = false;
   let composeSettleTimer = 0;
+  /** When the last Shift+Enter was pressed inside a composer. */
+  let softEnterMs = Number.NEGATIVE_INFINITY;
 
   function bindCompositionTracking(target: Window): void {
     target.addEventListener(
@@ -154,11 +174,7 @@ export function createSendInterceptUtils(
    */
   function isEnterKey(event: KeyboardEvent): boolean {
     if (event.shiftKey) return false;
-    const stroke =
-      event.key === "Enter" ||
-      event.code === "Enter" ||
-      event.code === "NumpadEnter";
-    if (!stroke) return false;
+    if (!isEnterStroke(event)) return false;
     if (event.isComposing) return false;
     return !composing;
   }
@@ -411,6 +427,14 @@ export function createSendInterceptUtils(
 
     if (event.type === "keydown") {
       const keyEvent = event as KeyboardEvent;
+      // Remember the soft break before the send checks drop the key: the
+      // paragraph break that follows it belongs to the site's newline.
+      if (isEnterStroke(keyEvent) && keyEvent.shiftKey) {
+        const softTarget = resolveComposerInput(event);
+        if (softTarget !== null && isEventInside(softTarget, event)) {
+          softEnterMs = performance.now();
+        }
+      }
       if (!isEnterKey(keyEvent)) return;
 
       const input = resolveComposerInput(event);
@@ -446,6 +470,7 @@ export function createSendInterceptUtils(
       if (inputEvent.inputType !== "insertParagraph") return;
       if (currentPlatform.enterToSend !== true) return;
       if (composing) return;
+      if (performance.now() - softEnterMs < SOFT_ENTER_CONTEXT_MS) return;
 
       const input = resolveComposerInput(event);
       if (!input || !isEventInside(input, event)) return;
