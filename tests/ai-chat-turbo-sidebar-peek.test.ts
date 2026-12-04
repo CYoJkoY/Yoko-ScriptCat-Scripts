@@ -4,6 +4,7 @@ import {
   SIDEBAR_PEEK_ATTRIBUTE,
   SIDEBAR_PEEK_CLICK_RELEASE_MS,
   SIDEBAR_PEEK_HIDE_DELAY_MS,
+  SIDEBAR_PEEK_HANDOFF_MS,
   SIDEBAR_PEEK_HOLD_ATTRIBUTE,
   SIDEBAR_PEEK_KEYBOARD_FOCUS_MS,
   SIDEBAR_PEEK_NAVIGATION_COLLAPSE_MS,
@@ -531,6 +532,275 @@ describe("sidebar hover peek", () => {
     dispatchPointer("pointerout", rail());
     vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
     expect(instance.isPeeking()).toBe(false);
+  });
+
+  /**
+   * A history row action menu is mounted next to the panel, outside the
+   * rail's DOM subtree, and most sites annotate it with no role at all. The
+   * pointer walking from the row onto that menu is still the peek being used,
+   * so the panel must not collapse underneath it.
+   */
+  it("keeps the peek while the pointer rests on a history row menu", () => {
+    const instance = start();
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+
+    const row = document.getElementById("history");
+    if (!(row instanceof HTMLElement)) throw new Error("missing history row");
+    stubNodeRect(row, 248, 32, 0);
+    const menu = document.createElement("div");
+    menu.style.position = "absolute";
+    stubNodeRect(menu, 180, 120, 300);
+    const entry = document.createElement("button");
+    entry.textContent = "Rename";
+    menu.appendChild(entry);
+    document.body.appendChild(menu);
+    const restore = stubHit(entry);
+
+    try {
+      dispatchPointer("pointerover", row, null, "mouse", 40, 100);
+      dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
+      dispatchPointer("pointerover", entry, row, "mouse", 300, 100);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+      expect(instance.isPeeking()).toBe(true);
+
+      const chat = document.getElementById("chat");
+      if (!chat) throw new Error("missing chat");
+      const restoreChat = stubHit(chat);
+      try {
+        dispatchPointer("pointerout", entry, chat, "mouse", 600, 300);
+        dispatchPointerMove(600, 300, chat);
+        vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+        expect(instance.isPeeking()).toBe(false);
+      } finally {
+        restoreChat();
+      }
+    } finally {
+      restore();
+      menu.remove();
+    }
+  });
+
+  /** A second-level submenu hangs off the first one and is mounted the same way. */
+  it("keeps the peek on a submenu under the row menu", () => {
+    const instance = start();
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+
+    const row = document.getElementById("history");
+    if (!(row instanceof HTMLElement)) throw new Error("missing history row");
+    stubNodeRect(row, 248, 32, 0);
+    const menu = document.createElement("div");
+    menu.style.position = "absolute";
+    stubNodeRect(menu, 180, 120, 300);
+    const entry = document.createElement("button");
+    menu.appendChild(entry);
+    document.body.appendChild(menu);
+    const submenu = document.createElement("div");
+    submenu.style.position = "absolute";
+    stubNodeRect(submenu, 160, 96, 480);
+    const subEntry = document.createElement("button");
+    subEntry.textContent = "Move to folder";
+    submenu.appendChild(subEntry);
+    document.body.appendChild(submenu);
+    const restore = stubHit(entry);
+
+    try {
+      dispatchPointer("pointerover", row, null, "mouse", 40, 100);
+      dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
+      dispatchPointer("pointerover", entry, row, "mouse", 300, 100);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+      expect(instance.isPeeking()).toBe(true);
+
+      const restoreSub = stubHit(subEntry);
+      try {
+        dispatchPointer("pointerout", entry, subEntry, "mouse", 480, 100);
+        dispatchPointer("pointerover", subEntry, entry, "mouse", 480, 100);
+        vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+        expect(instance.isPeeking()).toBe(true);
+      } finally {
+        restoreSub();
+      }
+    } finally {
+      restore();
+      menu.remove();
+      submenu.remove();
+    }
+  });
+
+  /**
+   * A flyout hangs off the menu the pointer is already using, so the hand-off
+   * must not depend on how long the pointer rested there: a user who reads the
+   * first menu for a while and then moves into its submenu is still peeking.
+   */
+  it("keeps the peek on a submenu reached after resting on the row menu", () => {
+    const instance = start();
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+
+    const row = document.getElementById("history");
+    if (!(row instanceof HTMLElement)) throw new Error("missing history row");
+    stubNodeRect(row, 248, 32, 0);
+    const menu = document.createElement("div");
+    menu.style.position = "absolute";
+    stubNodeRect(menu, 180, 120, 300);
+    const entry = document.createElement("button");
+    entry.textContent = "Move to";
+    menu.appendChild(entry);
+    document.body.appendChild(menu);
+    const submenu = document.createElement("div");
+    submenu.style.position = "absolute";
+    stubNodeRect(submenu, 160, 96, 480);
+    const subEntry = document.createElement("button");
+    subEntry.textContent = "Project";
+    submenu.appendChild(subEntry);
+    document.body.appendChild(submenu);
+    const restoreEntry = stubHit(entry);
+
+    try {
+      dispatchPointer("pointerover", row, null, "mouse", 40, 100);
+      dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
+      dispatchPointer("pointerover", entry, row, "mouse", 300, 100);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HANDOFF_MS + 200);
+      expect(instance.isPeeking()).toBe(true);
+
+      const restoreSub = stubHit(subEntry);
+      try {
+        dispatchPointer("pointerout", entry, subEntry, "mouse", 480, 100);
+        dispatchPointer("pointerover", subEntry, entry, "mouse", 480, 100);
+        vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+        expect(instance.isPeeking()).toBe(true);
+      } finally {
+        restoreSub();
+      }
+    } finally {
+      restoreEntry();
+      menu.remove();
+      submenu.remove();
+    }
+  });
+
+  /**
+   * Site menus are usually a few pixels apart. Crossing that gap fires the
+   * naming event from the page, not from the menu, so the departure from the
+   * adopted layer is what has to carry the hand-off.
+   */
+  it("keeps the peek on a submenu across the gap after the menu", () => {
+    const instance = start();
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+
+    const row = document.getElementById("history");
+    if (!(row instanceof HTMLElement)) throw new Error("missing history row");
+    stubNodeRect(row, 248, 32, 0);
+    const chat = document.getElementById("chat");
+    if (!(chat instanceof HTMLElement)) throw new Error("missing chat");
+    const menu = document.createElement("div");
+    menu.style.position = "absolute";
+    stubNodeRect(menu, 180, 120, 300);
+    const entry = document.createElement("button");
+    entry.textContent = "Move to";
+    menu.appendChild(entry);
+    document.body.appendChild(menu);
+    const submenu = document.createElement("div");
+    submenu.style.position = "absolute";
+    stubNodeRect(submenu, 160, 96, 480);
+    const subEntry = document.createElement("button");
+    subEntry.textContent = "Project";
+    submenu.appendChild(subEntry);
+    document.body.appendChild(submenu);
+    const restoreEntry = stubHit(entry);
+
+    try {
+      dispatchPointer("pointerover", row, null, "mouse", 40, 100);
+      dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
+      dispatchPointer("pointerover", entry, row, "mouse", 300, 100);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HANDOFF_MS + 200);
+
+      const restoreGap = stubHit(chat);
+      try {
+        dispatchPointer("pointerout", entry, chat, "mouse", 470, 100);
+        dispatchPointer("pointerover", chat, entry, "mouse", 470, 100);
+      } finally {
+        restoreGap();
+      }
+
+      const restoreSub = stubHit(subEntry);
+      try {
+        dispatchPointer("pointerover", subEntry, chat, "mouse", 480, 100);
+        vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+        expect(instance.isPeeking()).toBe(true);
+      } finally {
+        restoreSub();
+      }
+    } finally {
+      restoreEntry();
+      menu.remove();
+      submenu.remove();
+    }
+  });
+
+  /**
+   * Page chrome is often a fixed wrapper that does not contain the rail. It is
+   * not a flyout: adopting it would keep the panel open for as long as the
+   * pointer moved around the app.
+   */
+  it("does not adopt a viewport-sized fixed wrapper as a peek layer", () => {
+    const instance = start();
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+
+    const button = document.getElementById("new-chat");
+    if (!(button instanceof HTMLElement)) throw new Error("missing button");
+    const shell = document.createElement("div");
+    shell.style.position = "fixed";
+    stubNodeRect(shell, 1024, 768);
+    const inner = document.createElement("button");
+    inner.textContent = "Chat column";
+    shell.appendChild(inner);
+    document.body.appendChild(shell);
+    const restore = stubHit(inner);
+
+    try {
+      dispatchPointer("pointerout", button, inner, "mouse", 600, 300);
+      dispatchPointer("pointerover", inner, button, "mouse", 600, 300);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+      expect(instance.isPeeking()).toBe(false);
+    } finally {
+      restore();
+      shell.remove();
+    }
+  });
+
+  /** A flyout that shows up long after the hover belongs to the page. */
+  it("does not adopt a flyout the pointer reached long after the hover", () => {
+    const instance = start();
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+
+    const row = document.getElementById("history");
+    if (!(row instanceof HTMLElement)) throw new Error("missing history row");
+    stubNodeRect(row, 248, 32, 0);
+    dispatchPointer("pointerover", row, null, "mouse", 40, 100);
+    vi.advanceTimersByTime(SIDEBAR_PEEK_HANDOFF_MS + 200);
+
+    const menu = document.createElement("div");
+    menu.style.position = "absolute";
+    stubNodeRect(menu, 180, 120, 300);
+    const entry = document.createElement("button");
+    menu.appendChild(entry);
+    document.body.appendChild(menu);
+    const restore = stubHit(entry);
+
+    try {
+      dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
+      dispatchPointer("pointerover", entry, row, "mouse", 300, 100);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+      expect(instance.isPeeking()).toBe(false);
+    } finally {
+      restore();
+      menu.remove();
+    }
   });
 
   it("closes immediately on an outside press or the native toggle", () => {

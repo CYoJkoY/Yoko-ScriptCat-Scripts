@@ -120,6 +120,16 @@ const POPOVER_SELECTOR = [
 const POPOVER_RECHECK_MS = 400;
 
 /**
+ * How long after the pointer last rested on the peek a flyout it mounts still
+ * belongs to that peek. History row menus are mounted next to the panel,
+ * outside the rail's own subtree, and most sites annotate them with no role at
+ * all, so the hand-off from a rail row into that menu is the only reliable
+ * link between them. The window is bounded because a flyout the user walks
+ * into long afterwards belongs to the page, not to the hover that ended.
+ */
+export const SIDEBAR_PEEK_HANDOFF_MS = 500;
+
+/**
  * Minimum gap between pointer-move probes. The hover intent delay is longer
  * than this, so throttling loses no approach; it only keeps a cursor swept
  * along the edge from forcing a layout read on every single event.
@@ -339,6 +349,21 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
    * belong to the page, not to the hovered rail, so they can never hold it.
    */
   const preexistingPopovers = new Set<HTMLElement>();
+  /**
+   * Floating boxes the peek adopted because the pointer walked into them from
+   * the panel: a history row menu, and the submenu that hangs off that menu.
+   * Hovering one is hovering the peek, however far from the rail it is painted.
+   */
+  const peekLayers = new Set<HTMLElement>();
+  /** When the pointer last rested on the rail or on an adopted layer. */
+  let lastPeekPointerMs = Number.NEGATIVE_INFINITY;
+  /**
+   * When the pointer last walked off an adopted layer. The submenu a row menu
+   * opens is often portaled into a sibling wrapper a few pixels away, so the
+   * event that names it can arrive from the gap between the two boxes instead
+   * of from the menu itself. That departure is the hand-off.
+   */
+  let lastLayerExitMs = Number.NEGATIVE_INFINITY;
 
   const hasRail = sidebarSelectors.length > 0;
 
@@ -714,6 +739,9 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     cancelClickRelease();
     rescanNeeded = false;
     preexistingPopovers.clear();
+    peekLayers.clear();
+    lastPeekPointerMs = Number.NEGATIVE_INFINITY;
+    lastLayerExitMs = Number.NEGATIVE_INFINITY;
     const node = active;
     if (node === null) return;
     active = null;
@@ -1750,7 +1778,7 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
       // A menu the peek opened lives outside the rail in the body, so the
       // pointer leaving the rail is not the user leaving the peek. Only a
       // menu the pointer actually entered counts.
-      if (popoverUnderPointer() !== null) {
+      if (menuUnderPointer() !== null) {
         holdForPopover(rail);
         return;
       }
@@ -1765,13 +1793,14 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
    * somewhere else on the page: those used to pin the peek for its whole
    * budget and made the panel look stuck.
    */
-  function popoverUnderPointer(): HTMLElement | null {
+  function menuUnderPointer(): HTMLElement | null {
     const doc = boundDocument;
     if (doc === null) return null;
     if (!Number.isFinite(pointerX) || !Number.isFinite(pointerY)) return null;
     if (typeof doc.elementFromPoint !== "function") return null;
     const hit = doc.elementFromPoint(pointerX, pointerY);
-    return hit instanceof Element ? popoverFor(hit) : null;
+    if (!(hit instanceof Element)) return null;
+    return peekLayerAt(hit) ?? popoverFor(hit);
   }
 
   /**
@@ -1839,6 +1868,111 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     return found;
   }
 
+  /**
+   * The adopted layer the pointer is inside, i.e. a row menu or its submenu. A
+   * layer the site tore down is dropped here instead of pinning the peek to a
+   * node nobody can see.
+   */
+  function peekLayerAt(node: Element | null): HTMLElement | null {
+    if (!(node instanceof Element)) return null;
+    for (const layer of peekLayers) {
+      if (!layer.isConnected) {
+        peekLayers.delete(layer);
+        continue;
+      }
+      if (layer === node || layer.contains(node)) return layer;
+    }
+    return null;
+  }
+
+  /** Whether the pointer node belongs to the peek or to one of its layers. */
+  function ownedByPeek(node: Element | null): boolean {
+    if (node === null) return false;
+    return railFor(node) !== null || peekLayerAt(node) !== null;
+  }
+
+  /**
+   * Adopt the out-of-flow wrapper the pointer just walked into from the peek.
+   * Page content is laid out in flow, and a wrapper that holds the rail is the
+   * app shell rather than a menu: both are rejected, so only a floating box
+   * the pointer reached straight from the panel becomes part of it. The
+   * outermost such ancestor wins, which is what lets a submenu hang off the
+   * menu that opened it and still count.
+   */
+  function adoptPeekLayer(
+    target: Element,
+    fromLayer = false,
+  ): HTMLElement | null {
+    const known = peekLayerAt(target);
+    if (known !== null) return known;
+    const doc = boundDocument;
+    const view = doc?.defaultView ?? null;
+    if (active === null || doc === null || view === null) {
+      return null;
+    }
+    // Sites rebuild the rail while its menus stay put; the node the peek owns
+    // is still the best answer for "which wrapper belongs to the page shell"
+    // even when the current selector no longer resolves it.
+    const rail = resolvedRail ?? active;
+    if (!fromLayer) {
+      const now = performance.now();
+      // A flyout reached straight off the rail belongs to the hover that
+      // opened it; one reached off an adopted menu belongs to that menu, no
+      // matter how long the pointer rested on it before asking for the
+      // submenu.
+      const handedOffFromPeek =
+        now - lastPeekPointerMs <= SIDEBAR_PEEK_HANDOFF_MS;
+      const handedOffFromLayer =
+        now - lastLayerExitMs <= SIDEBAR_PEEK_HANDOFF_MS;
+      if (!handedOffFromPeek && !handedOffFromLayer) return null;
+    }
+    const candidates: HTMLElement[] = [];
+    for (
+      let node: Element | null = target;
+      node !== null && node !== doc.body && node !== doc.documentElement;
+      node = node.parentElement
+    ) {
+      if (!(node instanceof HTMLElement)) break;
+      // The rail's own wrapper is the page shell; everything above it is page
+      // layout, not a menu.
+      if (node.contains(rail)) break;
+      if (node.matches(POPOVER_SELECTOR)) {
+        candidates.push(node);
+        continue;
+      }
+      const position = view.getComputedStyle(node).position;
+      if (
+        position === "absolute" ||
+        position === "fixed" ||
+        position === "sticky"
+      ) {
+        candidates.push(node);
+      }
+    }
+    for (let index = candidates.length - 1; index >= 0; index -= 1) {
+      const layer = candidates[index] as HTMLElement;
+      // A menu the page already had on screen is the page's own, and a wrapper
+      // it closed is not the one the pointer is using.
+      if (isPreexistingPopover(layer)) continue;
+      if (!isVisiblePopover(layer, view)) continue;
+      // A viewport-sized fixed wrapper is the page chrome, not a flyout. Left
+      // in, walking from the rail into the chat column would keep the panel
+      // open for as long as the pointer moved there.
+      const rect = layer.getBoundingClientRect();
+      if (
+        view.innerWidth > 0 &&
+        view.innerHeight > 0 &&
+        rect.width >= view.innerWidth * 0.7 &&
+        rect.height >= view.innerHeight * 0.6
+      ) {
+        continue;
+      }
+      peekLayers.add(layer);
+      return layer;
+    }
+    return null;
+  }
+
   function isPreexistingPopover(node: HTMLElement): boolean {
     if (preexistingPopovers.size === 0) return false;
     for (const known of preexistingPopovers) {
@@ -1864,7 +1998,7 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     holdTimer = setTimeout(() => {
       holdTimer = null;
       if (active !== rail) return;
-      const popover = popoverUnderPointer();
+      const popover = menuUnderPointer();
       if (popover !== null && holdRemainingMs > 0) {
         holdForPopover(rail);
         return;
@@ -1885,6 +2019,9 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     const hit = doc.elementFromPoint(pointerX, pointerY);
     if (hit instanceof Element) {
       if (current.contains(hit) || rail.contains(hit)) return true;
+      // A row menu or a submenu the peek adopted is painted outside the rail
+      // but is still the peek: hovering it is not leaving the panel.
+      if (peekLayerAt(hit) !== null) return true;
       // Gemini and Grok open through their own toggle, which sits outside the
       // rail. The pointer still rests on the control that opened the panel, so
       // the peek must not close underneath it.
@@ -1926,11 +2063,19 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     if (!(target instanceof Element)) return;
     const rail = railFor(target);
     if (rail === null) {
+      // A flyout the pointer just walked into from the panel is part of the
+      // peek from here on, so hide nothing and keep the deadline unarmed.
+      if (adoptPeekLayer(target) !== null) {
+        lastPeekPointerMs = performance.now();
+        cancelHide();
+        return;
+      }
       // A panel painted by a sibling shell or a blank row between two of them
       // is still the peek the pointer just came back to.
       if (pointerReturnedToPeek()) cancelHide();
       return;
     }
+    lastPeekPointerMs = performance.now();
     if (active === rail) {
       liftInert(rail);
       if (rescanNeeded) {
@@ -1957,6 +2102,7 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     if (target instanceof Element) {
       const overRail = railFor(target);
       if (overRail !== null) {
+        lastPeekPointerMs = performance.now();
         // A move that already lands on the rail is the strongest form of the
         // same intent. Waiting for pointerover loses the first approach when
         // the rail sits under a transparent overlay, when its box is zero
@@ -1965,6 +2111,13 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
         else scheduleShow(overRail);
         return;
       }
+    }
+    // A flyout a site re-renders under the resting pointer arrives here as a
+    // move rather than a pointerover; it is still the peek.
+    if (target instanceof Element && adoptPeekLayer(target) !== null) {
+      lastPeekPointerMs = performance.now();
+      cancelHide();
+      return;
     }
     // Coming back inside the panel before the grace expires is a return, not
     // a leave: the countdown starts over from the next exit.
@@ -2032,7 +2185,7 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
         cancelHide();
         return;
       }
-      if (popoverUnderPointer() !== null) {
+      if (menuUnderPointer() !== null) {
         holdForPopover(open);
         return;
       }
@@ -2055,9 +2208,29 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     const target = event.target;
     if (!(target instanceof Element)) return;
     const rail = railFor(target);
-    if (rail === null) return;
     const related = (event as MouseEvent).relatedTarget;
-    if (related instanceof Element && railFor(related) === rail) return;
+    if (rail === null) {
+      // No rail pointerout ever fires when the pointer walks off an adopted
+      // row menu, so that departure arms the grace here.
+      const layer = peekLayerAt(target);
+      if (layer === null || active === null) return;
+      lastLayerExitMs = performance.now();
+      if (related instanceof Element && ownedByPeek(related)) return;
+      // Walking from the row menu into the submenu it opens is still the
+      // peek: adopt the box the pointer is heading into instead of arming a
+      // hide the pointer is about to outrun.
+      if (
+        related instanceof Element &&
+        adoptPeekLayer(related, true) !== null
+      ) {
+        lastPeekPointerMs = performance.now();
+        cancelHide();
+        return;
+      }
+      scheduleHide(active);
+      return;
+    }
+    if (related instanceof Element && ownedByPeek(related)) return;
     scheduleHide(rail);
   }
 
@@ -2101,7 +2274,8 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     if (rail === null) return;
     const target = event.target;
     if (!(target instanceof Element)) return;
-    if (!rail.contains(target)) return;
+    // A row menu the peek adopted is pressed as part of the panel.
+    if (!rail.contains(target) && peekLayerAt(target) === null) return;
     if (keepsPeek(target)) return;
     const anchor = target.closest("a[href]");
     const view = rail.ownerDocument.defaultView;
@@ -2168,7 +2342,10 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     if (!(target instanceof Element)) return;
     // A press inside a menu the peek opened belongs to the peek, even though
     // the site portals that menu outside the rail.
-    if (active !== null && popoverFor(target) !== null) {
+    if (
+      active !== null &&
+      (peekLayerAt(target) !== null || popoverFor(target) !== null)
+    ) {
       cancelHide();
       // The click may close the menu or keep it open for another choice; the
       // watcher decides on the next tick instead of leaving the peek pinned.

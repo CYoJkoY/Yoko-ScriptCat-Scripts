@@ -126,7 +126,15 @@ export async function loadScriptMeta(target: ScriptTarget, cacheVersion: number)
   return parseUserscriptMeta(loaded.default);
 }
 
-export async function bundleScript(target: ScriptTarget): Promise<BuildResult> {
+/**
+ * Identifier the bundle reads its version from. It is replaced at build time
+ * with the metadata version, so the artifact carries the same number as its
+ * header and the runtime never has to ask the userscript manager: ScriptCat
+ * runs this script with `@grant none`, which leaves no `GM_info` to read.
+ */
+export const SCRIPT_VERSION_DEFINE = "__SCRIPT_VERSION__";
+
+export async function bundleScript(target: ScriptTarget, meta: UserscriptMeta): Promise<BuildResult> {
   return build({
     entryPoints: [target.entryFile],
     outfile: path.join(path.dirname(path.dirname(target.directory)), "dist", `${target.name}.user.js`),
@@ -140,6 +148,7 @@ export async function bundleScript(target: ScriptTarget): Promise<BuildResult> {
     legalComments: "none",
     logLevel: "silent",
     metafile: true,
+    define: { [SCRIPT_VERSION_DEFINE]: JSON.stringify(meta.version) },
   });
 }
 
@@ -160,7 +169,7 @@ function findJavaScriptOutput(result: BuildResult): { code: string; imports: num
 }
 
 export async function compileScript(target: ScriptTarget, meta: UserscriptMeta, header: string): Promise<BuiltScript> {
-  const result = await bundleScript(target);
+  const result = await bundleScript(target, meta);
   const output = findJavaScriptOutput(result);
   if (output.imports > 0) {
     throw new Error(`${target.name} contains external imports; userscript output must be self-contained`);

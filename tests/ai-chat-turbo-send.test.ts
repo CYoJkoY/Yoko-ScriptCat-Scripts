@@ -270,6 +270,36 @@ describe("send intercept", () => {
     expect(fixture.isSubmitting()).toBe(false);
   });
 
+  /**
+   * The site turns Shift+Enter into a paragraph break through `beforeinput`,
+   * which carries no modifiers. Treating that break as a send cancels an edit
+   * the editor already committed, and every following character then lands
+   * twice in Yuanbao's Quill composer.
+   */
+  it("keeps the paragraph break that follows Shift+Enter a soft newline", () => {
+    const fixture = createFixture();
+
+    expect(fixture.press({ key: "Enter", shiftKey: true }).defaultPrevented)
+      .toBe(false);
+
+    const beforeinput = fixture.type({ inputType: "insertParagraph" });
+
+    expect(beforeinput.defaultPrevented).toBe(false);
+    expect(fixture.fuseAndSubmit).not.toHaveBeenCalled();
+    expect(fixture.isSubmitting()).toBe(false);
+  });
+
+  it("sends a bare paragraph break once the soft-enter window passed", () => {
+    const fixture = createFixture();
+    fixture.press({ key: "Enter", shiftKey: true });
+    vi.advanceTimersByTime(400);
+
+    const beforeinput = fixture.type({ inputType: "insertParagraph" });
+
+    expect(beforeinput.defaultPrevented).toBe(true);
+    expect(fixture.fuseAndSubmit).toHaveBeenCalledWith(fixture.input);
+  });
+
   it("leaves modified Enter and other keys to the site", () => {
     const fixture = createFixture();
 
