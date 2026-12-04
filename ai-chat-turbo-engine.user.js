@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.17
+// @version      0.23.18
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -36,21 +36,6 @@
 
 "use strict";
 (() => {
-  // shared/userscript/globals.ts
-  function isRecord(value) {
-    return typeof value === "object" && value !== null;
-  }
-  function readUserscriptInfo(scope) {
-    if (!("GM_info" in scope)) return null;
-    const candidate = scope.GM_info;
-    if (!isRecord(candidate)) return null;
-    const script = candidate["script"];
-    if (!isRecord(script)) return null;
-    const name = typeof script["name"] === "string" ? script["name"] : void 0;
-    const version = typeof script["version"] === "string" ? script["version"] : void 0;
-    return { script: { name, version } };
-  }
-
   // scripts/ai-chat-turbo-engine/src/config.ts
   var HUD_ID = "ai-turbo-extreme-hud";
   var STYLE_ID = "ai-turbo-engine-styles";
@@ -1968,6 +1953,7 @@ ${CODE_FENCE}
     "[data-radix-popper-content-wrapper]"
   ].join(", ");
   var POPOVER_RECHECK_MS = 400;
+  var SIDEBAR_PEEK_HANDOFF_MS = 500;
   var POINTER_PROBE_INTERVAL_MS = 40;
   var DEFAULT_PEEK_WIDTH = 248;
   var DEFAULT_COLLAPSED_MAX_WIDTH = 96;
@@ -2050,6 +2036,9 @@ ${CODE_FENCE}
     let nativeCollapseTimer = null;
     let clickReleaseTimer = null;
     const preexistingPopovers = /* @__PURE__ */ new Set();
+    const peekLayers = /* @__PURE__ */ new Set();
+    let lastPeekPointerMs = Number.NEGATIVE_INFINITY;
+    let lastLayerExitMs = Number.NEGATIVE_INFINITY;
     const hasRail = sidebarSelectors.length > 0;
     function isEnabled() {
       return hasRail && (options.enabled?.() ?? true);
@@ -2281,6 +2270,9 @@ ${CODE_FENCE}
       cancelClickRelease();
       rescanNeeded = false;
       preexistingPopovers.clear();
+      peekLayers.clear();
+      lastPeekPointerMs = Number.NEGATIVE_INFINITY;
+      lastLayerExitMs = Number.NEGATIVE_INFINITY;
       const node = active;
       if (node === null) return;
       active = null;
@@ -2976,20 +2968,21 @@ ${CODE_FENCE}
         hideTimer = null;
         if (active !== rail) return;
         if (pointerStillOverRail(rail)) return;
-        if (popoverUnderPointer() !== null) {
+        if (menuUnderPointer() !== null) {
           holdForPopover(rail);
           return;
         }
         releaseActive();
       }, hideDelayMs());
     }
-    function popoverUnderPointer() {
+    function menuUnderPointer() {
       const doc = boundDocument;
       if (doc === null) return null;
       if (!Number.isFinite(pointerX) || !Number.isFinite(pointerY)) return null;
       if (typeof doc.elementFromPoint !== "function") return null;
       const hit = doc.elementFromPoint(pointerX, pointerY);
-      return hit instanceof Element ? popoverFor(hit) : null;
+      if (!(hit instanceof Element)) return null;
+      return peekLayerAt(hit) ?? popoverFor(hit);
     }
     function isVisiblePopover(node, view) {
       if (node.hidden) return false;
@@ -3038,6 +3031,62 @@ ${CODE_FENCE}
       }
       return found;
     }
+    function peekLayerAt(node) {
+      if (!(node instanceof Element)) return null;
+      for (const layer of peekLayers) {
+        if (!layer.isConnected) {
+          peekLayers.delete(layer);
+          continue;
+        }
+        if (layer === node || layer.contains(node)) return layer;
+      }
+      return null;
+    }
+    function ownedByPeek(node) {
+      if (node === null) return false;
+      return railFor(node) !== null || peekLayerAt(node) !== null;
+    }
+    function adoptPeekLayer(target, fromLayer = false) {
+      const known = peekLayerAt(target);
+      if (known !== null) return known;
+      const doc = boundDocument;
+      const view = doc?.defaultView ?? null;
+      if (active === null || doc === null || view === null) {
+        return null;
+      }
+      const rail = resolvedRail ?? active;
+      if (!fromLayer) {
+        const now = performance.now();
+        const handedOffFromPeek = now - lastPeekPointerMs <= SIDEBAR_PEEK_HANDOFF_MS;
+        const handedOffFromLayer = now - lastLayerExitMs <= SIDEBAR_PEEK_HANDOFF_MS;
+        if (!handedOffFromPeek && !handedOffFromLayer) return null;
+      }
+      const candidates = [];
+      for (let node = target; node !== null && node !== doc.body && node !== doc.documentElement; node = node.parentElement) {
+        if (!(node instanceof HTMLElement)) break;
+        if (node.contains(rail)) break;
+        if (node.matches(POPOVER_SELECTOR)) {
+          candidates.push(node);
+          continue;
+        }
+        const position = view.getComputedStyle(node).position;
+        if (position === "absolute" || position === "fixed" || position === "sticky") {
+          candidates.push(node);
+        }
+      }
+      for (let index = candidates.length - 1; index >= 0; index -= 1) {
+        const layer = candidates[index];
+        if (isPreexistingPopover(layer)) continue;
+        if (!isVisiblePopover(layer, view)) continue;
+        const rect = layer.getBoundingClientRect();
+        if (view.innerWidth > 0 && view.innerHeight > 0 && rect.width >= view.innerWidth * 0.7 && rect.height >= view.innerHeight * 0.6) {
+          continue;
+        }
+        peekLayers.add(layer);
+        return layer;
+      }
+      return null;
+    }
     function isPreexistingPopover(node) {
       if (preexistingPopovers.size === 0) return false;
       for (const known of preexistingPopovers) {
@@ -3057,7 +3106,7 @@ ${CODE_FENCE}
       holdTimer = setTimeout(() => {
         holdTimer = null;
         if (active !== rail) return;
-        const popover = popoverUnderPointer();
+        const popover = menuUnderPointer();
         if (popover !== null && holdRemainingMs > 0) {
           holdForPopover(rail);
           return;
@@ -3075,6 +3124,7 @@ ${CODE_FENCE}
       const hit = doc.elementFromPoint(pointerX, pointerY);
       if (hit instanceof Element) {
         if (current.contains(hit) || rail.contains(hit)) return true;
+        if (peekLayerAt(hit) !== null) return true;
         if (triggerSelector !== "" && hit.closest(triggerSelector) !== null) {
           return true;
         }
@@ -3096,9 +3146,15 @@ ${CODE_FENCE}
       if (!(target instanceof Element)) return;
       const rail = railFor(target);
       if (rail === null) {
+        if (adoptPeekLayer(target) !== null) {
+          lastPeekPointerMs = performance.now();
+          cancelHide();
+          return;
+        }
         if (pointerReturnedToPeek()) cancelHide();
         return;
       }
+      lastPeekPointerMs = performance.now();
       if (active === rail) {
         liftInert(rail);
         if (rescanNeeded) {
@@ -3117,10 +3173,16 @@ ${CODE_FENCE}
       if (target instanceof Element) {
         const overRail = railFor(target);
         if (overRail !== null) {
+          lastPeekPointerMs = performance.now();
           if (active === overRail) cancelHide();
           else scheduleShow(overRail);
           return;
         }
+      }
+      if (target instanceof Element && adoptPeekLayer(target) !== null) {
+        lastPeekPointerMs = performance.now();
+        cancelHide();
+        return;
       }
       if (pointerReturnedToPeek()) {
         cancelHide();
@@ -3170,7 +3232,7 @@ ${CODE_FENCE}
           cancelHide();
           return;
         }
-        if (popoverUnderPointer() !== null) {
+        if (menuUnderPointer() !== null) {
           holdForPopover(open);
           return;
         }
@@ -3191,9 +3253,21 @@ ${CODE_FENCE}
       const target = event.target;
       if (!(target instanceof Element)) return;
       const rail = railFor(target);
-      if (rail === null) return;
       const related = event.relatedTarget;
-      if (related instanceof Element && railFor(related) === rail) return;
+      if (rail === null) {
+        const layer = peekLayerAt(target);
+        if (layer === null || active === null) return;
+        lastLayerExitMs = performance.now();
+        if (related instanceof Element && ownedByPeek(related)) return;
+        if (related instanceof Element && adoptPeekLayer(related, true) !== null) {
+          lastPeekPointerMs = performance.now();
+          cancelHide();
+          return;
+        }
+        scheduleHide(active);
+        return;
+      }
+      if (related instanceof Element && ownedByPeek(related)) return;
       scheduleHide(rail);
     }
     function handlePointerLeave(event) {
@@ -3214,7 +3288,7 @@ ${CODE_FENCE}
       if (rail === null) return;
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (!rail.contains(target)) return;
+      if (!rail.contains(target) && peekLayerAt(target) === null) return;
       if (keepsPeek(target)) return;
       const anchor = target.closest("a[href]");
       const view = rail.ownerDocument.defaultView;
@@ -3262,7 +3336,7 @@ ${CODE_FENCE}
     function handlePointerDown(event) {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (active !== null && popoverFor(target) !== null) {
+      if (active !== null && (peekLayerAt(target) !== null || popoverFor(target) !== null)) {
         cancelHide();
         holdForPopover(active);
         return;
@@ -7334,8 +7408,12 @@ ${CODE_FENCE}
 
   // scripts/ai-chat-turbo-engine/src/core/send.ts
   var IME_SETTLE_MS = 30;
+  var SOFT_ENTER_CONTEXT_MS = 200;
   function isNodeLike(value) {
     return typeof value === "object" && value !== null && typeof value.nodeType === "number";
+  }
+  function isEnterStroke(event) {
+    return event.key === "Enter" || event.code === "Enter" || event.code === "NumpadEnter";
   }
   function createSendInterceptUtils(deps) {
     const {
@@ -7357,6 +7435,7 @@ ${CODE_FENCE}
     } = deps;
     let composing = false;
     let composeSettleTimer = 0;
+    let softEnterMs = Number.NEGATIVE_INFINITY;
     function bindCompositionTracking(target) {
       target.addEventListener(
         "compositionstart",
@@ -7397,8 +7476,7 @@ ${CODE_FENCE}
     }
     function isEnterKey(event) {
       if (event.shiftKey) return false;
-      const stroke = event.key === "Enter" || event.code === "Enter" || event.code === "NumpadEnter";
-      if (!stroke) return false;
+      if (!isEnterStroke(event)) return false;
       if (event.isComposing) return false;
       return !composing;
     }
@@ -7571,6 +7649,12 @@ ${CODE_FENCE}
       if (isSubmitting()) return;
       if (event.type === "keydown") {
         const keyEvent = event;
+        if (isEnterStroke(keyEvent) && keyEvent.shiftKey) {
+          const softTarget = resolveComposerInput(event);
+          if (softTarget !== null && isEventInside(softTarget, event)) {
+            softEnterMs = performance.now();
+          }
+        }
         if (!isEnterKey(keyEvent)) return;
         const input = resolveComposerInput(event);
         if (!input || !isEventInside(input, event)) return;
@@ -7589,6 +7673,7 @@ ${CODE_FENCE}
         if (inputEvent.inputType !== "insertParagraph") return;
         if (currentPlatform.enterToSend !== true) return;
         if (composing) return;
+        if (performance.now() - softEnterMs < SOFT_ENTER_CONTEXT_MS) return;
         const input = resolveComposerInput(event);
         if (!input || !isEventInside(input, event)) return;
         const hasFiles = state.virtualFileEnabled && hasActiveFiles();
@@ -12768,7 +12853,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = readUserscriptInfo(globalThis)?.script.version ?? "0.0.0";
+    const VERSION = "0.23.18";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
