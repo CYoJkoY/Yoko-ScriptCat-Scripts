@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   compileScript,
   discoverScripts,
+  loadScriptMeta,
   parseBuildArguments,
   selectTargets,
 } from "../tools/build-lib";
@@ -85,5 +86,49 @@ describe("script discovery and compilation", () => {
     const root = await createFixture();
     const targets = await discoverScripts(root);
     expect(() => selectTargets(targets, ["missing"])).toThrow(/Unknown script target/);
+  });
+});
+
+describe("version injection", () => {
+  it("writes the metadata version into the bundle", async () => {
+    const root = await createFixture();
+    const targets = await discoverScripts(root);
+    const target = targets[0];
+    if (target === undefined) throw new Error("fixture target missing");
+    await writeFile(
+      path.join(root, "scripts", "demo", "src", "index.ts"),
+      "console.log(__SCRIPT_VERSION__);\n",
+      "utf8",
+    );
+    const meta: UserscriptMeta = {
+      name: "Demo",
+      namespace: "https://example.com/",
+      version: "2.4.6",
+      description: "Demo",
+      author: "Yoko",
+      match: ["https://example.com/*"],
+      grant: ["none"],
+    };
+    const built = await compileScript(target, meta, renderUserscriptHeader(meta));
+    expect(built.source).toContain('console.log("2.4.6")');
+    expect(built.source).not.toContain("__SCRIPT_VERSION__");
+  });
+
+  /**
+   * The panel used to read its version from GM_info, which `@grant none`
+   * leaves undefined: every page showed 0.0.0. The shipped artifact must carry
+   * the header's own number instead, with no fallback string left behind.
+   */
+  it("ships the engine's header version and nothing to fall back to", async () => {
+    const targets = await discoverScripts(process.cwd());
+    const [target] = selectTargets(targets, ["ai-chat-turbo-engine"]);
+    if (target === undefined) throw new Error("engine target missing");
+    const meta = await loadScriptMeta(target, Date.now());
+    const built = await compileScript(target, meta, renderUserscriptHeader(meta));
+
+    expect(built.source).toContain("// @version      " + meta.version);
+    expect(built.source).toContain('const VERSION = "' + meta.version + '"');
+    expect(built.source).not.toContain("0.0.0");
+    expect(built.source).not.toContain("GM_info");
   });
 });

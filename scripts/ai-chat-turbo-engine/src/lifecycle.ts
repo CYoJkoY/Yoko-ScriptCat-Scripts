@@ -1,4 +1,3 @@
-import { readUserscriptInfo } from "../../../shared/userscript/globals";
 import { createTurnUtils } from "./core/turns";
 import { createTurnTextIndex } from "./core/turn-index";
 import { createMotionQuiet } from "./core/motion-quiet";
@@ -59,8 +58,11 @@ import {
 } from "./core/auth";
 
 export function initializeEngine(): void {
-  // Read the version from the userscript header so the panel cannot drift.
-  const VERSION = readUserscriptInfo(globalThis)?.script.version ?? "0.0.0";
+  // The build substitutes the version its own header carries, so the panel
+  // cannot drift from the artifact it shipped in. Asking the userscript
+  // manager instead reported 0.0.0 on every page: this script runs with
+  // `@grant none`, and that leaves no GM_info on the page to read.
+  const VERSION = __SCRIPT_VERSION__;
 
   const detectedPlatform = detectPlatform();
   if (detectedPlatform === null) return;

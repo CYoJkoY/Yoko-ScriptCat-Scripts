@@ -265,6 +265,13 @@ afterEach(() => {
 });
 
 describe("HUD panel structure", () => {
+  it("shows the version the bundle was built with", () => {
+    const { shadow } = createHud();
+    const subtitle = shadow.querySelector(".brand-subtitle");
+    expect(subtitle?.textContent).toContain("v0.17.1");
+    expect(subtitle?.textContent).not.toContain("0.0.0");
+  });
+
   it("renders the four status cards and advanced settings closed by default", () => {
     const { shadow, panel } = createHud();
     const labels = Array.from(
