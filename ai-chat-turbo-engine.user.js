@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.21
+// @version      0.23.22
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -1950,6 +1950,8 @@ ${CODE_FENCE}
     '[role="dialog"]',
     ".ant-dropdown",
     ".ant-modal-root",
+    ".yb-dropdown",
+    ".yb-dropdown__submenu-wrapper",
     "[data-radix-popper-content-wrapper]"
   ].join(", ");
   var POPOVER_RECHECK_MS = 400;
@@ -3456,7 +3458,7 @@ ${CODE_FENCE}
       }, SIDEBAR_PEEK_CLICK_RELEASE_MS);
     }
     function keepsPeek(target) {
-      if (target.closest(
+      if (target.closest(POPOVER_SELECTOR) !== null || target.closest(
         'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="menu"], [role="dialog"], [aria-haspopup], [aria-expanded]'
       ) !== null) {
         return true;
@@ -13007,7 +13009,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.21";
+    const VERSION = "0.23.22";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
