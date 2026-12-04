@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.19
+// @version      0.23.20
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -1954,6 +1954,12 @@ ${CODE_FENCE}
   ].join(", ");
   var POPOVER_RECHECK_MS = 400;
   var SIDEBAR_PEEK_ADOPT_MARGIN_PX = 32;
+  var SIDEBAR_PEEK_APPROACH_MARGIN_PX = 96;
+  var VOUCHED_ADOPTION = { vouched: true };
+  var DEPARTURE_ADOPTION = {
+    margin: SIDEBAR_PEEK_APPROACH_MARGIN_PX,
+    vouched: true
+  };
   var SIDEBAR_PEEK_ADOPT_MAX_WIDTH_RATIO = 0.6;
   var POINTER_PROBE_INTERVAL_MS = 40;
   var DEFAULT_PEEK_WIDTH = 248;
@@ -2979,7 +2985,7 @@ ${CODE_FENCE}
       if (typeof doc.elementFromPoint !== "function") return null;
       const hit = doc.elementFromPoint(pointerX, pointerY);
       if (!(hit instanceof Element)) return null;
-      return peekLayerAt(hit) ?? adoptPeekLayer(hit) ?? popoverFor(hit);
+      return peekLayerAt(hit) ?? adoptPeekLayer(hit, VOUCHED_ADOPTION) ?? popoverFor(hit);
     }
     function isVisiblePopover(node, view) {
       if (node.hidden) return false;
@@ -2989,8 +2995,17 @@ ${CODE_FENCE}
       if (style.display === "none" || style.visibility === "hidden") {
         return false;
       }
+      if (style.opacity === "0") return false;
       const rect = node.getBoundingClientRect();
-      return rect.width > 1 && rect.height > 1;
+      if (rect.width <= 1 || rect.height <= 1) return false;
+      const width = view.innerWidth || 0;
+      const height = view.innerHeight || 0;
+      if (width > 0 && height > 0) {
+        if (rect.right <= 0 || rect.left >= width || rect.bottom <= 0 || rect.top >= height) {
+          return false;
+        }
+      }
+      return true;
     }
     function popoverFor(target) {
       const view = boundDocument?.defaultView ?? null;
@@ -3081,16 +3096,33 @@ ${CODE_FENCE}
       }
       return boxes;
     }
-    function rectTouchesRegion(rect, region) {
+    function rectTouchesRegion(rect, region, margin = SIDEBAR_PEEK_ADOPT_MARGIN_PX) {
       return region.some(
-        (box) => rect.left <= box.right + SIDEBAR_PEEK_ADOPT_MARGIN_PX && rect.right >= box.left - SIDEBAR_PEEK_ADOPT_MARGIN_PX && rect.top <= box.bottom + SIDEBAR_PEEK_ADOPT_MARGIN_PX && rect.bottom >= box.top - SIDEBAR_PEEK_ADOPT_MARGIN_PX
+        (box) => rect.left <= box.right + margin && rect.right >= box.left - margin && rect.top <= box.bottom + margin && rect.bottom >= box.top - margin
       );
+    }
+    function withinPeekLayers(x, y, margin) {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+      for (const layer of peekLayers) {
+        if (!layer.isConnected) {
+          peekLayers.delete(layer);
+          continue;
+        }
+        const box = layer.getBoundingClientRect();
+        if (box.width <= 0 || box.height <= 0) continue;
+        if (x >= box.left - margin && x <= box.right + margin && y >= box.top - margin && y <= box.bottom + margin) {
+          return true;
+        }
+      }
+      return false;
     }
     function boxHoldsCursor(box) {
       if (!Number.isFinite(pointerX) || !Number.isFinite(pointerY)) return false;
       return pointerX >= box.left && pointerX <= box.right && pointerY >= box.top && pointerY <= box.bottom;
     }
-    function adoptPeekLayer(target) {
+    function adoptPeekLayer(target, options2 = {}) {
+      const margin = options2.margin ?? SIDEBAR_PEEK_ADOPT_MARGIN_PX;
+      const vouched = options2.vouched === true;
       const known = peekLayerAt(target);
       if (known !== null) return known;
       const doc = boundDocument;
@@ -3116,20 +3148,19 @@ ${CODE_FENCE}
       const region = panelRegionRects(rail);
       for (let index = candidates.length - 1; index >= 0; index -= 1) {
         const layer = candidates[index];
-        if (isPreexistingPopover(layer)) continue;
-        if (!isVisiblePopover(layer, view)) continue;
         const rect = layer.getBoundingClientRect();
-        if (view.innerWidth > 0 && rect.width >= view.innerWidth * SIDEBAR_PEEK_ADOPT_MAX_WIDTH_RATIO) {
-          continue;
-        }
-        if (!rectTouchesRegion(rect, region) && !boxHoldsCursor({
+        const holds = boxHoldsCursor({
           left: rect.left,
           right: rect.right,
           top: rect.top,
           bottom: rect.bottom
-        })) {
+        });
+        if (!vouched && !holds && isPreexistingPopover(layer)) continue;
+        if (!isVisiblePopover(layer, view)) continue;
+        if (view.innerWidth > 0 && rect.width >= view.innerWidth * SIDEBAR_PEEK_ADOPT_MAX_WIDTH_RATIO) {
           continue;
         }
+        if (!holds && !rectTouchesRegion(rect, region, margin)) continue;
         peekLayers.add(layer);
         return layer;
       }
@@ -3172,12 +3203,19 @@ ${CODE_FENCE}
       const hit = doc.elementFromPoint(pointerX, pointerY);
       if (hit instanceof Element) {
         if (current.contains(hit) || rail.contains(hit)) return true;
-        if ((peekLayerAt(hit) ?? adoptPeekLayer(hit)) !== null) return true;
+        if ((peekLayerAt(hit) ?? adoptPeekLayer(hit, VOUCHED_ADOPTION)) !== null) {
+          return true;
+        }
         if (triggerSelector !== "" && hit.closest(triggerSelector) !== null) {
           return true;
         }
       }
-      return withinPeekBand(current, pointerX, pointerY);
+      if (withinPeekBand(current, pointerX, pointerY)) return true;
+      return withinPeekLayers(
+        pointerX,
+        pointerY,
+        SIDEBAR_PEEK_APPROACH_MARGIN_PX
+      );
     }
     function pointerReturnedToPeek() {
       return hideTimer !== null && active !== null && pointerStillOverRail(active);
@@ -3194,7 +3232,7 @@ ${CODE_FENCE}
       if (!(target instanceof Element)) return;
       const rail = railFor(target);
       if (rail === null) {
-        if (adoptPeekLayer(target) !== null) {
+        if (adoptPeekLayer(target, VOUCHED_ADOPTION) !== null) {
           cancelHide();
           return;
         }
@@ -3224,7 +3262,7 @@ ${CODE_FENCE}
           return;
         }
       }
-      if (target instanceof Element && adoptPeekLayer(target) !== null) {
+      if (target instanceof Element && adoptPeekLayer(target, VOUCHED_ADOPTION) !== null) {
         cancelHide();
         return;
       }
@@ -3302,7 +3340,7 @@ ${CODE_FENCE}
         const layer = peekLayerAt(target);
         if (layer === null || active === null) return;
         if (related instanceof Element && ownedByPeek(related)) return;
-        if (related instanceof Element && adoptPeekLayer(related) !== null) {
+        if (related instanceof Element && adoptPeekLayer(related, DEPARTURE_ADOPTION) !== null) {
           cancelHide();
           return;
         }
@@ -3310,7 +3348,7 @@ ${CODE_FENCE}
         return;
       }
       if (related instanceof Element && ownedByPeek(related)) return;
-      if (related instanceof Element && adoptPeekLayer(related) !== null) {
+      if (related instanceof Element && adoptPeekLayer(related, DEPARTURE_ADOPTION) !== null) {
         cancelHide();
         return;
       }
@@ -3334,7 +3372,7 @@ ${CODE_FENCE}
       if (rail === null) return;
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (!rail.contains(target) && peekLayerAt(target) === null && adoptPeekLayer(target) === null) {
+      if (!rail.contains(target) && peekLayerAt(target) === null && adoptPeekLayer(target, VOUCHED_ADOPTION) === null) {
         return;
       }
       if (keepsPeek(target)) return;
@@ -3384,7 +3422,7 @@ ${CODE_FENCE}
     function handlePointerDown(event) {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (active !== null && (peekLayerAt(target) !== null || adoptPeekLayer(target) !== null || popoverFor(target) !== null)) {
+      if (active !== null && (peekLayerAt(target) !== null || adoptPeekLayer(target, VOUCHED_ADOPTION) !== null || popoverFor(target) !== null)) {
         cancelHide();
         holdForPopover(active);
         return;
@@ -12901,7 +12939,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.19";
+    const VERSION = "0.23.20";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
