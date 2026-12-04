@@ -7,6 +7,7 @@ import {
   SIDEBAR_PEEK_HOLD_ATTRIBUTE,
   SIDEBAR_PEEK_KEYBOARD_FOCUS_MS,
   SIDEBAR_PEEK_NAVIGATION_COLLAPSE_MS,
+  SIDEBAR_PEEK_NATIVE_GUARD_MS,
   SIDEBAR_PEEK_NATIVE_OPEN_CHECK_MS,
   SIDEBAR_PEEK_NATIVE_OPEN_GRACE_MS,
   SIDEBAR_PEEK_OPEN_ATTEMPTS,
@@ -1025,6 +1026,42 @@ describe("sidebar hover peek", () => {
 
     try {
       dispatchPointer("pointerout", row, entry, "mouse", 40, 100);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+      expect(instance.isPeeking()).toBe(true);
+    } finally {
+      restore();
+      menu.remove();
+    }
+  });
+
+  /**
+   * Menus animate in. The frame the pointer lands on one, its computed opacity
+   * is still the `0` it started from, and the box under the cursor is the menu
+   * all the same. Visibility is evidence for a box the pointer is only heading
+   * into, never for the box it is resting on.
+   */
+  it("adopts a menu in its transparent first frame when it holds the pointer", () => {
+    const instance = start();
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+
+    const row = document.getElementById("history");
+    if (!(row instanceof HTMLElement)) throw new Error("missing history row");
+    stubNodeRect(row, 248, 32, 0);
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.style.position = "absolute";
+    menu.style.opacity = "0";
+    stubNodeRect(menu, 180, 120, 300);
+    const entry = document.createElement("button");
+    entry.textContent = "Rename";
+    menu.appendChild(entry);
+    document.body.appendChild(menu);
+    const restore = stubHit(entry);
+
+    try {
+      dispatchPointer("pointerover", row, null, "mouse", 40, 100);
+      dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
       vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
       expect(instance.isPeeking()).toBe(true);
     } finally {
@@ -2781,6 +2818,120 @@ describe("sidebar peek native expansion", () => {
       expect(peek.isPeeking()).toBe(false);
     } finally {
       restore();
+    }
+  });
+
+  /**
+   * A site that expands through its own control keeps its hover-close on the
+   * shell holding the rail. Walking onto the history menu fires a non-bubbling
+   * leave from that shell, and the peek has to keep that event from reaching
+   * the site, or the site closes the panel out from under the cursor.
+   */
+  it("keeps a site hover-close from seeing a departure onto a row menu", () => {
+    const { open } = paintsControls();
+    open.addEventListener("click", () => stubRect("#rail", 248, 768));
+
+    peek = createSidebarPeek({
+      sidebar: {
+        ...SIDEBAR,
+        nativeExpand: { expand: "#open-sidebar", collapse: "#close-sidebar" },
+      },
+    });
+    peek.bind(document);
+
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+    expect(peek.isPeeking()).toBe(true);
+
+    const app = document.getElementById("app");
+    if (!(app instanceof HTMLElement)) throw new Error("missing app");
+    const row = document.getElementById("history");
+    if (!(row instanceof HTMLElement)) throw new Error("missing history row");
+    stubNodeRect(row, 248, 32, 0);
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.style.position = "absolute";
+    stubNodeRect(menu, 180, 120, 300);
+    const entry = document.createElement("button");
+    entry.textContent = "Rename";
+    menu.appendChild(entry);
+    document.body.appendChild(menu);
+    const restore = stubHit(entry);
+
+    let siteDepartures = 0;
+    const watch = (event: Event): void => {
+      siteDepartures += 1;
+    };
+    document.addEventListener("pointerout", watch);
+    document.addEventListener("mouseout", watch);
+
+    try {
+      dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
+      expect(siteDepartures).toBe(0);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_HIDE_DELAY_MS);
+      expect(peek.isPeeking()).toBe(true);
+    } finally {
+      document.removeEventListener("pointerout", watch);
+      document.removeEventListener("mouseout", watch);
+      restore();
+      menu.remove();
+    }
+  });
+
+  /**
+   * A site may already have run its collapse before the pointer entered the
+   * menu. The pointer is still on the peek, so the guard presses the expand
+   * control again instead of letting the panel close beneath it.
+   */
+  it("re-expands a native panel the site collapsed while the pointer stays", () => {
+    const { open } = paintsControls();
+    const openSpy = vi.spyOn(open, "click");
+    open.addEventListener("click", () => stubRect("#rail", 248, 768));
+
+    peek = createSidebarPeek({
+      sidebar: {
+        ...SIDEBAR,
+        nativeExpand: { expand: "#open-sidebar", collapse: "#close-sidebar" },
+      },
+    });
+    peek.bind(document);
+    // The guard starts before the menu exists, so its first tick must already
+    // be able to find the pointer on the rail; jsdom otherwise has no hit
+    // test at all and the guard dies before the site collapse arrives.
+    const restoreRailHit = stubHit(rail());
+
+    hoverButton();
+    vi.advanceTimersByTime(SIDEBAR_PEEK_SHOW_DELAY_MS);
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(peek.isPeeking()).toBe(true);
+    // Let the open check confirm the panel before the guard is allowed to
+    // press again: it never re-presses while that verification is pending.
+    vi.advanceTimersByTime(SIDEBAR_PEEK_NATIVE_OPEN_CHECK_MS);
+
+    const row = document.getElementById("history");
+    if (!(row instanceof HTMLElement)) throw new Error("missing history row");
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.style.position = "absolute";
+    stubNodeRect(menu, 180, 120, 300);
+    const entry = document.createElement("button");
+    menu.appendChild(entry);
+    document.body.appendChild(menu);
+    const restore = () => {
+      const restoreEntryHit = stubHit(entry);
+      restoreEntryHit();
+      restoreRailHit();
+    };
+
+    try {
+      dispatchPointer("pointerout", row, entry, "mouse", 300, 100);
+      stubRect("#rail", 52, 768);
+      vi.advanceTimersByTime(SIDEBAR_PEEK_NATIVE_GUARD_MS * 3);
+      expect(openSpy).toHaveBeenCalledTimes(2);
+      expect(peek.isPeeking()).toBe(true);
+    } finally {
+      restore();
+      menu.remove();
     }
   });
 });

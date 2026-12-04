@@ -138,6 +138,16 @@ export const SIDEBAR_PEEK_ADOPT_MARGIN_PX = 32;
  */
 export const SIDEBAR_PEEK_APPROACH_MARGIN_PX = 96;
 
+/**
+ * How often the peek re-reads the panel a site owns while the pointer stays on
+ * it, and how many times it may press the expand control again. Sites that
+ * drive their own sidebar close it on hover-out; the departure into a menu
+ * they portaled to the body is one the peek refuses, so the site's collapse
+ * has to be undone while the pointer is still on the peek.
+ */
+export const SIDEBAR_PEEK_NATIVE_GUARD_MS = 120;
+export const SIDEBAR_PEEK_NATIVE_GUARD_ATTEMPTS = 3;
+
 /** How a candidate box is tied to the peek when it is adopted. */
 interface AdoptPeekLayerOptions {
   /** Distance from the box the peek paints, in pixels. */
@@ -374,6 +384,9 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
   let nativeOpenTimer: ReturnType<typeof setTimeout> | null = null;
   let nativeOpenChecks = 0;
   let nativeOpenSeq = 0;
+  /** Watches the panel the site owns while the pointer stays on the peek. */
+  let nativeGuardTimer: ReturnType<typeof setTimeout> | null = null;
+  let nativeGuardAttempts = 0;
   /** When the native expand control was last pressed with a painted box. */
   let nativeOpenPressedAt = Number.NEGATIVE_INFINITY;
   let transitionHoldTimer: ReturnType<typeof setTimeout> | null = null;
@@ -758,11 +771,20 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     nativeOpenChecks = 0;
   }
 
+  function cancelNativeGuard(): void {
+    if (nativeGuardTimer !== null) {
+      clearTimeout(nativeGuardTimer);
+      nativeGuardTimer = null;
+    }
+    nativeGuardAttempts = 0;
+  }
+
   function releaseActive(reason: ReleaseReason = "hover"): void {
     cancelHide();
     cancelHold();
     cancelOpen();
     cancelNativeOpenCheck();
+    cancelNativeGuard();
     cancelReacquire();
     cancelProbe();
     cancelClickRelease();
@@ -1124,6 +1146,48 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
       releaseActive("lifecycle");
     };
     nativeOpenTimer = setTimeout(check, SIDEBAR_PEEK_NATIVE_OPEN_CHECK_MS);
+  }
+
+  /**
+   * A site that opens its own sidebar also reserves the right to close it: its
+   * hover-close runs on the pointer leaving the rail, and the row menu it
+   * portals to the body is outside the rail, so walking onto that menu looks
+   * like a real departure to the page. The peek refuses that departure, which
+   * leaves the site's collapse as the only thing still shrinking the panel.
+   * The guard re-reads the site's own state while the pointer stays on the
+   * peek and presses the expand control again instead of letting the panel
+   * close under the cursor.
+   */
+  function scheduleNativeGuard(rail: HTMLElement): void {
+    if (nativeGuardTimer !== null) {
+      clearTimeout(nativeGuardTimer);
+      nativeGuardTimer = null;
+    }
+    if (!nativeOnly || !expandedByPeek) return;
+    nativeGuardTimer = setTimeout(() => {
+      nativeGuardTimer = null;
+      if (!expandedByPeek || active === null) return;
+      // The pointer has to still be on the peek: a pointer that really left
+      // hands the panel back to the site rather than fighting its close.
+      if (!pointerStillOverRail(active)) return;
+      // A site's collapse re-lays the rail out under the pointer and can fire
+      // a synthetic pointerout while the cursor never moved. The peek's own
+      // grace must not swallow the re-expansion this check is about to run.
+      cancelHide();
+      const current = resolveRail() ?? active;
+      // While the press that opened the panel is still being verified, a rail
+      // that reads closed is the site finishing its own render, not a close:
+      // pressing the toggle again there would shut the panel the peek wants.
+      if (nativePanelOpen(current) || nativeOpenTimer !== null) {
+        scheduleNativeGuard(current);
+        return;
+      }
+      if (nativeGuardAttempts >= SIDEBAR_PEEK_NATIVE_GUARD_ATTEMPTS) return;
+      nativeGuardAttempts += 1;
+      const target = rail.isConnected ? rail : current;
+      pressNativeExpand(target);
+      scheduleNativeGuard(target);
+    }, SIDEBAR_PEEK_NATIVE_GUARD_MS);
   }
 
   /**
@@ -1655,6 +1719,7 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     active = node;
     rescanNeeded = true;
     reliftAttempts = 0;
+    nativeGuardAttempts = 0;
     // A hold left over from the previous release would mute the menus this
     // peek is about to open, and the rail is instant again while it peeks.
     finishTransitionHold();
@@ -1697,6 +1762,7 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
       );
       rememberBand(node.getBoundingClientRect());
     }
+    if (nativeOnly && expandedByPeek) scheduleNativeGuard(node);
     const view = node.ownerDocument.defaultView;
     appliedHref = view?.location.href ?? "";
   }
@@ -2124,7 +2190,13 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
       // A menu the page already had on screen is the page's own, and a wrapper
       // it closed is not the one the pointer is using.
       if (!vouched && !holds && isPreexistingPopover(layer)) continue;
-      if (!isVisiblePopover(layer, view)) continue;
+      // A box the pointer is inside is on screen by definition. Menus animate
+      // in, and the first frames of that fade read `opacity: 0`; a site that
+      // parks the box transparent and then makes it interactive reads the
+      // same. Only a box the pointer is not holding has to prove it is
+      // painted, or the peek would collapse in the one frame the menu spends
+      // becoming visible.
+      if (!holds && !isVisiblePopover(layer, view)) continue;
       if (
         view.innerWidth > 0 &&
         rect.width >= view.innerWidth * SIDEBAR_PEEK_ADOPT_MAX_WIDTH_RATIO
@@ -2376,6 +2448,57 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
       return;
     }
     scheduleShow(rail);
+  }
+
+  /**
+   * A site that drives its own sidebar also closes it when the pointer leaves
+   * the rail, and the row menu it portals to the body sits outside that
+   * subtree: walking onto the menu reads as a real departure to the page, which
+   * then collapses the panel the user is still using. The peek has already
+   * decided that this departure is still the peek, so the event must not reach
+   * the site's own hover handler. Capturing it at the window keeps it away from
+   * every listener the page registered below, and the peek's own bookkeeping
+   * happens here instead.
+   */
+  function handleSiteDeparture(event: Event): void {
+    if (!isMousePointer(event)) return;
+    if (active === null || !expandedByPeek) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const rail = resolveRail() ?? active;
+    if (rail === null) return;
+    const doc = rail.ownerDocument;
+    // The page root is not a site hover-close: an event there is the pointer
+    // leaving the window, which the peek must see itself so the panel closes.
+    if (target === doc.documentElement || target === doc.body) return;
+    // A leave event does not bubble: the browser dispatches a second one to
+    // every ancestor the pointer quits, and a site that binds its hover-close
+    // to the shell holding the rail receives an event whose target is that
+    // shell, not the rail. Both shapes are departures the peek has already
+    // decided to keep, so both have to be refused here.
+    const insideRail = rail.contains(target);
+    const holdsRail = !insideRail && target.contains(rail);
+    if (!insideRail && !holdsRail) return;
+    // A leave that stays inside the panel belongs to the site: its row hover
+    // handlers must keep working. Only a departure into a box the peek
+    // claimed, or a null-target departure whose coordinates still sit on one,
+    // is the exit the site must not see.
+    const mouse = event as MouseEvent;
+    const related = mouse.relatedTarget;
+    const kept =
+      (related instanceof Element &&
+        railFor(related) === null &&
+        (peekLayerAt(related) !== null ||
+          adoptPeekLayer(related, DEPARTURE_ADOPTION) !== null)) ||
+      (!(related instanceof Element) &&
+        withinPeekLayers(
+          mouse.clientX,
+          mouse.clientY,
+          SIDEBAR_PEEK_APPROACH_MARGIN_PX,
+        ));
+    if (!kept) return;
+    cancelHide();
+    event.stopPropagation();
   }
 
   function handlePointerOut(event: Event): void {
@@ -2670,6 +2793,12 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
     doc.addEventListener("click", handleClick, true);
     const win = doc.defaultView;
     if (win !== null) {
+      // Captured above every listener the page owns, so a departure the peek
+      // keeps never reaches the site's own hover-close.
+      win.addEventListener("pointerout", handleSiteDeparture, true);
+      win.addEventListener("mouseout", handleSiteDeparture, true);
+      win.addEventListener("pointerleave", handleSiteDeparture, true);
+      win.addEventListener("mouseleave", handleSiteDeparture, true);
       win.addEventListener("popstate", handleNavigation);
       win.addEventListener("hashchange", handleNavigation);
     }
@@ -2710,6 +2839,10 @@ export function createSidebarPeek(options: SidebarPeekOptions): SidebarPeek {
       boundDocument.removeEventListener("click", handleClick, true);
       const win = boundDocument.defaultView;
       if (win !== null) {
+        win.removeEventListener("pointerout", handleSiteDeparture, true);
+        win.removeEventListener("mouseout", handleSiteDeparture, true);
+        win.removeEventListener("pointerleave", handleSiteDeparture, true);
+        win.removeEventListener("mouseleave", handleSiteDeparture, true);
         win.removeEventListener("popstate", handleNavigation);
         win.removeEventListener("hashchange", handleNavigation);
       }
