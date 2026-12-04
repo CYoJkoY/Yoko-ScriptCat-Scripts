@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.20
+// @version      0.23.21
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -1955,6 +1955,8 @@ ${CODE_FENCE}
   var POPOVER_RECHECK_MS = 400;
   var SIDEBAR_PEEK_ADOPT_MARGIN_PX = 32;
   var SIDEBAR_PEEK_APPROACH_MARGIN_PX = 96;
+  var SIDEBAR_PEEK_NATIVE_GUARD_MS = 120;
+  var SIDEBAR_PEEK_NATIVE_GUARD_ATTEMPTS = 3;
   var VOUCHED_ADOPTION = { vouched: true };
   var DEPARTURE_ADOPTION = {
     margin: SIDEBAR_PEEK_APPROACH_MARGIN_PX,
@@ -2037,6 +2039,8 @@ ${CODE_FENCE}
     let nativeOpenTimer = null;
     let nativeOpenChecks = 0;
     let nativeOpenSeq = 0;
+    let nativeGuardTimer = null;
+    let nativeGuardAttempts = 0;
     let nativeOpenPressedAt = Number.NEGATIVE_INFINITY;
     let transitionHoldTimer = null;
     let transitionHoldNode = null;
@@ -2265,11 +2269,19 @@ ${CODE_FENCE}
       }
       nativeOpenChecks = 0;
     }
+    function cancelNativeGuard() {
+      if (nativeGuardTimer !== null) {
+        clearTimeout(nativeGuardTimer);
+        nativeGuardTimer = null;
+      }
+      nativeGuardAttempts = 0;
+    }
     function releaseActive(reason = "hover") {
       cancelHide();
       cancelHold();
       cancelOpen();
       cancelNativeOpenCheck();
+      cancelNativeGuard();
       cancelReacquire();
       cancelProbe();
       cancelClickRelease();
@@ -2478,6 +2490,29 @@ ${CODE_FENCE}
         releaseActive("lifecycle");
       };
       nativeOpenTimer = setTimeout(check, SIDEBAR_PEEK_NATIVE_OPEN_CHECK_MS);
+    }
+    function scheduleNativeGuard(rail) {
+      if (nativeGuardTimer !== null) {
+        clearTimeout(nativeGuardTimer);
+        nativeGuardTimer = null;
+      }
+      if (!nativeOnly || !expandedByPeek) return;
+      nativeGuardTimer = setTimeout(() => {
+        nativeGuardTimer = null;
+        if (!expandedByPeek || active === null) return;
+        if (!pointerStillOverRail(active)) return;
+        cancelHide();
+        const current = resolveRail() ?? active;
+        if (nativePanelOpen(current) || nativeOpenTimer !== null) {
+          scheduleNativeGuard(current);
+          return;
+        }
+        if (nativeGuardAttempts >= SIDEBAR_PEEK_NATIVE_GUARD_ATTEMPTS) return;
+        nativeGuardAttempts += 1;
+        const target = rail.isConnected ? rail : current;
+        pressNativeExpand(target);
+        scheduleNativeGuard(target);
+      }, SIDEBAR_PEEK_NATIVE_GUARD_MS);
     }
     function retryNativeExpand(rail) {
       if (openTimer !== null) return;
@@ -2856,6 +2891,7 @@ ${CODE_FENCE}
       active = node;
       rescanNeeded = true;
       reliftAttempts = 0;
+      nativeGuardAttempts = 0;
       finishTransitionHold();
       snapshotPopovers();
       if (!nativeOnly) {
@@ -2886,6 +2922,7 @@ ${CODE_FENCE}
         );
         rememberBand(node.getBoundingClientRect());
       }
+      if (nativeOnly && expandedByPeek) scheduleNativeGuard(node);
       const view = node.ownerDocument.defaultView;
       appliedHref = view?.location.href ?? "";
     }
@@ -3156,7 +3193,7 @@ ${CODE_FENCE}
           bottom: rect.bottom
         });
         if (!vouched && !holds && isPreexistingPopover(layer)) continue;
-        if (!isVisiblePopover(layer, view)) continue;
+        if (!holds && !isVisiblePopover(layer, view)) continue;
         if (view.innerWidth > 0 && rect.width >= view.innerWidth * SIDEBAR_PEEK_ADOPT_MAX_WIDTH_RATIO) {
           continue;
         }
@@ -3327,6 +3364,29 @@ ${CODE_FENCE}
         return;
       }
       scheduleShow(rail);
+    }
+    function handleSiteDeparture(event) {
+      if (!isMousePointer(event)) return;
+      if (active === null || !expandedByPeek) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const rail = resolveRail() ?? active;
+      if (rail === null) return;
+      const doc = rail.ownerDocument;
+      if (target === doc.documentElement || target === doc.body) return;
+      const insideRail = rail.contains(target);
+      const holdsRail = !insideRail && target.contains(rail);
+      if (!insideRail && !holdsRail) return;
+      const mouse = event;
+      const related = mouse.relatedTarget;
+      const kept = related instanceof Element && railFor(related) === null && (peekLayerAt(related) !== null || adoptPeekLayer(related, DEPARTURE_ADOPTION) !== null) || !(related instanceof Element) && withinPeekLayers(
+        mouse.clientX,
+        mouse.clientY,
+        SIDEBAR_PEEK_APPROACH_MARGIN_PX
+      );
+      if (!kept) return;
+      cancelHide();
+      event.stopPropagation();
     }
     function handlePointerOut(event) {
       if (!isMousePointer(event)) return;
@@ -3522,6 +3582,10 @@ ${CODE_FENCE}
       doc.addEventListener("click", handleClick, true);
       const win = doc.defaultView;
       if (win !== null) {
+        win.addEventListener("pointerout", handleSiteDeparture, true);
+        win.addEventListener("mouseout", handleSiteDeparture, true);
+        win.addEventListener("pointerleave", handleSiteDeparture, true);
+        win.addEventListener("mouseleave", handleSiteDeparture, true);
         win.addEventListener("popstate", handleNavigation);
         win.addEventListener("hashchange", handleNavigation);
       }
@@ -3561,6 +3625,10 @@ ${CODE_FENCE}
         boundDocument.removeEventListener("click", handleClick, true);
         const win = boundDocument.defaultView;
         if (win !== null) {
+          win.removeEventListener("pointerout", handleSiteDeparture, true);
+          win.removeEventListener("mouseout", handleSiteDeparture, true);
+          win.removeEventListener("pointerleave", handleSiteDeparture, true);
+          win.removeEventListener("mouseleave", handleSiteDeparture, true);
           win.removeEventListener("popstate", handleNavigation);
           win.removeEventListener("hashchange", handleNavigation);
         }
@@ -12939,7 +13007,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.20";
+    const VERSION = "0.23.21";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
