@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Fullscreen Button
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.0.8
+// @version      1.0.9
 // @description  给只有全屏按钮的视频播放器补一个网页全屏按钮，并把它动态插在全屏按钮前面；网页全屏只铺满浏览器视口，不进入系统全屏。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@main/dist/web-fullscreen.user.js
@@ -1588,6 +1588,74 @@
     };
   }
 
+  // scripts/web-fullscreen/src/ui/visibility.ts
+  function retainButtonVisibility(root, button, view) {
+    const targets = root.contains(button) ? [root] : [root, button];
+    const properties = ["opacity", "pointer-events"];
+    const original = properties.map((property) => ({
+      property,
+      value: button.style.getPropertyValue(property),
+      priority: button.style.getPropertyPriority(property)
+    }));
+    let hovered = targets.some((target) => target.matches(":hover"));
+    let focused = targets.some(
+      (target) => target.matches(":focus-visible") || target.querySelector(":focus-visible") !== null
+    );
+    const contains = (target) => target instanceof Node && targets.some((element) => element.contains(target));
+    const update = () => {
+      for (const snapshot of original) {
+        const value = hovered || focused ? snapshot.value : snapshot.property === "opacity" ? "0" : "none";
+        const priority = hovered || focused ? snapshot.priority : "important";
+        if (button.style.getPropertyValue(snapshot.property) === value && button.style.getPropertyPriority(snapshot.property) === priority) continue;
+        if (value === "") button.style.removeProperty(snapshot.property);
+        else button.style.setProperty(snapshot.property, value, priority);
+      }
+    };
+    const onPointerOver = () => {
+      hovered = true;
+      update();
+    };
+    const onPointerOut = (event) => {
+      hovered = contains(event.relatedTarget);
+      update();
+    };
+    const onFocusIn = (event) => {
+      focused = event.target instanceof Element && event.target.matches(":focus-visible");
+      update();
+    };
+    const onFocusOut = (event) => {
+      const next = event.relatedTarget;
+      focused = contains(next) && next instanceof Element && next.matches(":focus-visible");
+      update();
+    };
+    const onBlur = () => {
+      hovered = false;
+      focused = false;
+      update();
+    };
+    for (const target of targets) {
+      target.addEventListener("pointerover", onPointerOver);
+      target.addEventListener("pointerout", onPointerOut);
+      target.addEventListener("focusin", onFocusIn);
+      target.addEventListener("focusout", onFocusOut);
+    }
+    view.addEventListener("blur", onBlur);
+    update();
+    return () => {
+      for (const target of targets) {
+        target.removeEventListener("pointerover", onPointerOver);
+        target.removeEventListener("pointerout", onPointerOut);
+        target.removeEventListener("focusin", onFocusIn);
+        target.removeEventListener("focusout", onFocusOut);
+      }
+      view.removeEventListener("blur", onBlur);
+      for (const snapshot of original) {
+        if (snapshot.value === "") button.style.removeProperty(snapshot.property);
+        else button.style.setProperty(snapshot.property, snapshot.value, snapshot.priority);
+      }
+    };
+  }
+
   // scripts/web-fullscreen/src/install.ts
   var ACTIVATION_EVENTS = [
     "pointerover",
@@ -1770,7 +1838,9 @@
       };
       button.addEventListener("click", onClick);
       button.addEventListener("keydown", onKeyDown);
+      const removeVisibility = retainButtonVisibility(binding.match.root, button, frameWindow);
       return () => {
+        removeVisibility();
         button.removeEventListener("click", onClick);
         button.removeEventListener("keydown", onKeyDown);
       };
@@ -1812,7 +1882,7 @@
       if (binding.button === null) return true;
       if (binding.match.mode !== match.mode) return true;
       if (match.mode !== "custom") return !binding.button.isConnected;
-      return !binding.button.isConnected || binding.button.nextElementSibling !== match.fullscreenButton || binding.match.fullscreenButton !== match.fullscreenButton;
+      return !binding.button.isConnected || binding.match.root !== match.root || binding.button.nextElementSibling !== match.fullscreenButton || binding.match.fullscreenButton !== match.fullscreenButton;
     }
     function refreshBinding(binding) {
       const match = findPlayerMatch(binding.video);
