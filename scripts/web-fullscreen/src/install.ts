@@ -27,6 +27,7 @@ import {
   positionFloatingButton,
 } from "./ui/button";
 import { fitInControlBar, type ControlBarFit } from "./ui/layout";
+import { retainButtonVisibility } from "./ui/visibility";
 
 interface Binding {
   readonly video: HTMLVideoElement;
@@ -285,7 +286,9 @@ export function installWebFullscreen(
     };
     button.addEventListener("click", onClick);
     button.addEventListener("keydown", onKeyDown);
+    const removeVisibility = retainButtonVisibility(binding.match.root, button, frameWindow);
     return () => {
+      removeVisibility();
       button.removeEventListener("click", onClick);
       button.removeEventListener("keydown", onKeyDown);
     };
@@ -333,6 +336,7 @@ export function installWebFullscreen(
     if (match.mode !== "custom") return !binding.button.isConnected;
     return (
       !binding.button.isConnected ||
+      binding.match.root !== match.root ||
       binding.button.nextElementSibling !== match.fullscreenButton ||
       binding.match.fullscreenButton !== match.fullscreenButton
     );
