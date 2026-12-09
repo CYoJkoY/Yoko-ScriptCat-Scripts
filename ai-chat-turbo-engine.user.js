@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.22
+// @version      0.23.23
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -169,6 +169,14 @@
     "[data-state]"
   ].join(", ");
   var REASONING_MENU_SELECTOR = "[role='menu'], [role='listbox'], [role='dialog'], [role='radiogroup'], [data-radix-popper-content-wrapper], [data-floating-ui-portal]";
+  var NAVIGATION_CHROME_SELECTOR = [
+    "nav",
+    "aside",
+    "[role='navigation']",
+    "#app-shell-sidebar",
+    "[data-testid*='sidebar' i]",
+    "[class*='sidebar' i]"
+  ].join(", ");
   var CHOICE_OPTION_SELECTOR = "[aria-checked], [aria-selected], [role='menuitemradio'], [role='radio'], [role='option'], [role='menuitem'], button, a";
   var CHOICE_RADIO_SELECTOR = "[aria-checked], [aria-selected], [role='menuitemradio'], [role='radio']";
   var TOOL_TRIGGER_SELECTOR = '[data-new-input-control="add-tools-trigger"]';
@@ -4867,6 +4875,28 @@ ${CODE_FENCE}
       if (!(node instanceof Element)) return false;
       return Boolean(node.closest("[id^='ai-turbo-'], .ai-turbo-code-bar"));
     }
+    function isInsideNavigationChrome(node) {
+      if (!(node instanceof Element)) return false;
+      return Boolean(node.closest(NAVIGATION_CHROME_SELECTOR));
+    }
+    function isNavigationControl(control) {
+      if (isInsideNavigationChrome(control)) return true;
+      const label = [
+        controlLabel(control),
+        control.getAttribute("aria-label") || "",
+        control.getAttribute("title") || "",
+        control.getAttribute("data-testid") || "",
+        control.id
+      ].join(" ");
+      if (/sidebar|side navigation|navigation|侧边栏|导航栏|导航菜单/i.test(label)) {
+        return true;
+      }
+      const controlledIds = String(control.getAttribute("aria-controls") || "").split(/\s+/).filter(Boolean);
+      return controlledIds.some((id) => {
+        const controlled = document.getElementById(id);
+        return controlled ? isInsideNavigationChrome(controlled) : false;
+      });
+    }
     function controlLabel(control) {
       const visible = String(control.innerText || "").replace(/\s+/g, " ").trim();
       const raw = visible || control.getAttribute("aria-label") || control.getAttribute("title") || control.textContent || "";
@@ -5038,7 +5068,7 @@ ${CODE_FENCE}
     }
     function hasVisibleMenu() {
       return Array.from(document.querySelectorAll(REASONING_MENU_SELECTOR)).some(
-        (node) => !isInsideTurboUI3(node) && nodeVisible3(node)
+        (node) => !isInsideTurboUI3(node) && !isInsideNavigationChrome(node) && nodeVisible3(node)
       );
     }
     function rowScopedText(node, selector) {
@@ -5246,7 +5276,9 @@ ${CODE_FENCE}
       const menus = Array.from(
         document.querySelectorAll(REASONING_MENU_SELECTOR)
       ).filter((node) => {
-        if (isInsideTurboUI3(node) || toolScope.isInside(node)) return false;
+        if (isInsideTurboUI3(node) || isInsideNavigationChrome(node) || toolScope.isInside(node)) {
+          return false;
+        }
         const rect = node.getBoundingClientRect();
         return rect.width >= 1 && rect.height >= 1;
       });
@@ -5506,6 +5538,7 @@ ${CODE_FENCE}
           if (applyingReasoning || !control.isConnected) return;
           const labelNow = controlLabel(control);
           if (!labelNow || labelNow === labelBefore) return;
+          if (isNavigationControl(control)) return;
           const memory = loadReasoningMemory();
           const saved = readReasoningRecord(memory);
           if (saved && saved.mode === "choice") {
@@ -5513,6 +5546,7 @@ ${CODE_FENCE}
             if (saved.option === labelNow) return;
           }
           const root = popupRootFor(control);
+          if (root && isInsideNavigationChrome(root)) return;
           if (!hasVisibleMenu() && !(root && nodeVisible3(root))) return;
           writeReasoningRecord({
             mode: "choice",
@@ -5543,6 +5577,7 @@ ${CODE_FENCE}
     }
     function pairOptionClick(target) {
       if (isToolControlElement(target) || toolScope.isInside(target)) return false;
+      if (isInsideNavigationChrome(target)) return false;
       const row = choiceRowForTarget(target);
       if (!row) return false;
       const trigger = reasoningMenuTrigger;
@@ -5582,6 +5617,7 @@ ${CODE_FENCE}
       if (!state.rememberReasoning || applyingReasoning) return;
       const target = event.target;
       if (!(target instanceof Element) || isInsideTurboUI3(target)) return;
+      if (isInsideNavigationChrome(target)) return;
       if (isYuanbaoHost()) {
         if (isToolControlElement(target) || toolScope.isInside(target)) return;
         if (handleYuanbaoSelectionClick(target)) return;
@@ -5591,6 +5627,7 @@ ${CODE_FENCE}
       if (target.closest(REASONING_MENU_SELECTOR)) return;
       const control = target.closest(REASONING_CONTROL_SELECTOR);
       if (!(control instanceof HTMLElement)) return;
+      if (isNavigationControl(control)) return;
       const startedAt = Date.now();
       const labelBefore = controlLabel(control);
       if (!labelBefore) return;
@@ -5690,7 +5727,7 @@ ${CODE_FENCE}
       const visible = Array.from(
         document.querySelectorAll(REASONING_CONTROL_SELECTOR)
       ).filter(
-        (node) => !isInsideTurboUI3(node) && !toolScope.isInside(node) && !isToolControlElement(node) && nodeVisible3(node)
+        (node) => !isInsideTurboUI3(node) && !isNavigationControl(node) && !toolScope.isInside(node) && !isToolControlElement(node) && nodeVisible3(node)
       );
       if (saved.key) {
         const byKey = visible.find((node) => controlKey(node) === saved.key);
@@ -13009,7 +13046,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.22";
+    const VERSION = "0.23.23";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
