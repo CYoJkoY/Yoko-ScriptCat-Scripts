@@ -2,7 +2,7 @@
 
 面向长对话与重度使用的跨平台 AI 聊天增强用户脚本。在受支持的 AI 对话页面上叠加一层轻量增强，解决四类实际痛点：长会话渲染变卡、超长代码块挤占阅读空间、大段文本撑爆输入框、上下文难以迁移到新会话。
 
-当前版本：**0.23.23**
+当前版本：**0.23.24**
 许可证：**MIT**
 运行方式：单文件用户脚本，无外部依赖，无网络请求，不申请任何 GM 权限。
 
@@ -346,12 +346,13 @@ ChatGPT 的侧边栏按钮与导航行不属于推理控件。引擎会跳过导
 
 腾讯元宝的模型选择由两个独立维度组成：模型（`Hy4 preview`、`Hy3`、`DeepSeek`）与模式（`快速回答`、`深度思考`、`专家模式`）。这两个维度存在 `localStorage` 的 `ai_turbo_yuanbao_selection`，结构为 `{ model?, mode?, ts? }`，按当前会话作用域存放并保留主机名读取回退；只改变其中一个维度时，另一个维度的记录保持不变。旧版把选项写进 `ai_turbo_reasoning_memory` 的元宝记录会在首次还原时迁移过来：模型文案归入 `model`，模式文案归入 `mode`，并补上当前模式下读到的另一维度。
 
-- `{ mode: "toggle", label, on }`：开关型控件（`深度思考`、`Thinking` 等）。
+- `{ mode: "toggle", key, label, on }`：开关型控件（`深度思考`、`Thinking` 等）。`key` 保存按钮的稳定身份，旧版仅含 `label` 的记录仍按标签还原。
 - `{ mode: "choice", key, controlLabel, path, option, hint, resultLabel }`：选择型控件（Gemini 的模型 / 思考强度、ChatGPT 的推理等级）。`key` 优先取 `data-test-id` / `data-testid` / `id`，最后才用 `aria-label`；`path` 是从触发器到目标行经过的可见子菜单标题（如 `["Thinking level"]` 或 `["思考等级"]`）；`option` 是目标行的标题；`hint` 是同一行的说明；`controlLabel` 是点击前的可见文案；`resultLabel` 是选完后触发器上出现的文案。不记录任何固定等级词表。
 
 控件文案优先读可见的 `innerText`。Gemini 触发器的 `aria-label` 是一整句 `Open mode picker, currently Flash High`，不能当作选项值；可见文案才是实际值。选项行优先取行内可见的 `.label` 与 `.sublabel`，因此即使中文菜单把标题和说明挤进同一行 `innerText`（如 `中 深度适中`），仍会分别记录 `中` 和 `深度适中`；没有这两个结构类时，才退回首行与第二行文案。
 
 1. **录制**：两种途径写同一种记录。
+   - 开关状态：点击思考开关后，在 0 / 120 / 320 / 700 / 1200ms 读取状态，覆盖站点异步更新；按钮被重建时按保存的身份重新定位。读取 `aria-pressed`、`aria-checked` 与 `aria-selected` 的明确开 / 关值，弹层的 `open / closed` 不作为开关值。再次点击、关闭功能或离开当前会话后，旧的采样不再覆盖新选择；用户点击时停止待执行的自动还原。
    - 文案变化：点击带弹层语义的控件后，在 400 / 900 / 1600 / 2600ms 读控件文案，变了就把新文案记为 `option`。弹层语义包括 `aria-expanded` / `aria-haspopup`，以及 Angular Material / CDK 系的 `gemmenutrigger` / `cdkoverlayorigin` / `data-state` / `.mat-mdc-menu-trigger`（Gemini 的模型选择器就只有后者）。
    - 选项配对：点击控件后 20 秒内点中选项行，把该行标题、说明以及由可见 `aria-controls` 父行组成的 `path` 与刚才的控件配对。选中态既认 `aria-checked` / `aria-selected` / `data-state` / `role=menuitemradio`，也认 `.selected` / `.checked`、本地化的“已选中”标签和勾选图标；带 `aria-haspopup` 的父行不会被当成选项。带关键词的开关控件（`深度思考` 等）另走 `toggle` 记录。
 2. **还原**：页面加载与 SPA 路由变化后，以 500ms 间隔最多轮询 120 次（约 60 秒）等待控件渲染完成，然后按 `key` → 旧文案（可前缀匹配）→ 最像推理/模型选择的控件依次定位：
@@ -525,6 +526,14 @@ ChatGPT 的侧边栏按钮与导航行不属于推理控件。引擎会跳过导
 ---
 
 ## 版本记录
+
+### 0.23.24
+
+**修复 ChatGPT 思考开关不被记住。**
+
+- 点击后不再只读一次状态，而是在短时间内多次采样，等 ChatGPT 异步写入 `aria-pressed` / `data-state` 后再录制；按钮被重新渲染时按已存的标识重新找回同一个控件。
+- 开关记录带上控件标识与文案，恢复时优先匹配真正的思考开关，而不是页面上第一个推理控件；兼容把选中态写在 `aria-selected` 上的按钮。
+- 用户点击时会取消尚未执行的自动恢复，避免旧计时器紧接着再点一次把开关切回去。
 
 ### 0.23.23
 
