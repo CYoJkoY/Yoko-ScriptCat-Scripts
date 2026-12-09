@@ -766,7 +766,8 @@ export function initializeEngine(): void {
       const result = originalReplaceState.apply(this, args);
       window.setTimeout(() => {
         if (syncEngineActivation()) return;
-        applyRouteNavigation();
+        if (!applyRouteNavigation()) return;
+        reasoning.scheduleReasoningRestore();
       }, 0);
       return result;
     };
@@ -963,6 +964,9 @@ export function initializeEngine(): void {
       true,
     );
     window.addEventListener("click", reasoning.handleReasoningClick, true);
+    window.addEventListener("pointerdown", reasoning.handleRestoreInteraction, true);
+    window.addEventListener("keydown", reasoning.handleRestoreInteraction, true);
+    window.addEventListener("beforeinput", reasoning.handleRestoreInteraction, true);
     window.addEventListener("click", toolMemory.handleToolClick, true);
     window.addEventListener("click", reasoning.handleDehydratedClick, true);
     window.addEventListener("pointerdown", armReservedKeyTakeover, true);

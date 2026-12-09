@@ -152,6 +152,15 @@ export const REASONING_CONTROL_SELECTOR = [
   "[aria-checked]",
   "[data-state]",
 ].join(", ");
+// ChatGPT keeps the reasoning controls inside the composer. The restore
+// watches this subtree instead of the whole document.
+export const CHATGPT_COMPOSER_SELECTOR = "[data-chatgpt-composer]";
+export const CHATGPT_REASONING_MENU_SELECTOR =
+  "[role='menu'], [role='listbox'], [role='radiogroup']";
+export const CHATGPT_MENU_AUTOFOCUS = {
+  mount: "focusScope.autoFocusOnMount",
+  unmount: "focusScope.autoFocusOnUnmount",
+} as const;
 export const REASONING_MENU_SELECTOR =
   "[role='menu'], [role='listbox'], [role='dialog'], [role='radiogroup'], [data-radix-popper-content-wrapper], [data-floating-ui-portal]";
 export const NAVIGATION_CHROME_SELECTOR = [

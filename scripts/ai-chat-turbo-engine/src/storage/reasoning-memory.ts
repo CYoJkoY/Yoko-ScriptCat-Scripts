@@ -23,7 +23,7 @@ export interface ReasoningRecord {
   ts?: number;
 }
 
-export type ReasoningMemory = Record<string, ReasoningRecord>;
+export type ReasoningMemory = Record<string, ReasoningRecord | ReasoningRecord[]>;
 
 /** Shared guard for JSON payloads read from localStorage or sessionStorage. */
 export function isObjectRecord(
@@ -70,8 +70,12 @@ export function loadReasoningMemory(): ReasoningMemory {
     if (!isObjectRecord(parsed)) return {};
     const memory: ReasoningMemory = {};
     for (const [scope, entry] of Object.entries(parsed)) {
-      const record = toReasoningRecord(entry);
-      if (record) memory[scope] = record;
+      const entries = Array.isArray(entry) ? entry : [entry];
+      const records = entries
+        .map(toReasoningRecord)
+        .filter((record): record is ReasoningRecord => record !== null);
+      if (records.length === 1) memory[scope] = records[0];
+      if (records.length > 1) memory[scope] = records;
     }
     return memory;
   } catch (error: unknown) {
@@ -92,17 +96,32 @@ export function reasoningScope(): string {
 
 export function readReasoningRecord(
   memory?: ReasoningMemory,
+  mode?: ReasoningRecord["mode"],
 ): ReasoningRecord | null {
   const all = memory ?? loadReasoningMemory();
-  const scoped = all[reasoningScope()];
-  if (scoped) return scoped;
-  return all[location.hostname] ?? null;
+  const scoped = all[reasoningScope()] ?? all[location.hostname];
+  const records = Array.isArray(scoped) ? scoped : scoped ? [scoped] : [];
+  return records
+    .filter((record) => !mode || record.mode === mode)
+    .sort((first, second) => (second.ts ?? 0) - (first.ts ?? 0))[0] ?? null;
+}
+
+export function readReasoningRecords(memory?: ReasoningMemory): ReasoningRecord[] {
+  const all = memory ?? loadReasoningMemory();
+  const scoped = all[reasoningScope()] ?? all[location.hostname];
+  return (Array.isArray(scoped) ? scoped : scoped ? [scoped] : [])
+    .slice()
+    .sort((first, second) => (first.mode === "toggle" ? -1 : 1) - (second.mode === "toggle" ? -1 : 1));
 }
 
 export function writeReasoningRecord(record: ReasoningRecord): ReasoningRecord {
   const memory = loadReasoningMemory();
   const scope = reasoningScope();
-  memory[scope] = record;
+  const existing = memory[scope] ?? memory[location.hostname];
+  const records = Array.isArray(existing) ? existing : existing ? [existing] : [];
+  const next = records.filter((saved) => saved.mode !== record.mode);
+  next.push(record);
+  memory[scope] = next.length === 1 ? next[0] : next;
   // A scoped write supersedes the old hostname-wide record.
   if (scope !== location.hostname) delete memory[location.hostname];
   saveReasoningMemory(memory);
