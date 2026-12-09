@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.23
+// @version      0.23.24
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -4856,6 +4856,8 @@ ${CODE_FENCE}
     const yuanbaoRecordTimers = [];
     let conversationKey = `${location.origin}${location.pathname}`;
     let reasoningSettleTimer = 0;
+    const toggleRecordTimers = [];
+    let toggleRecordToken = 0;
     let reasoningMenuTrigger = null;
     let reasoningMenuTriggerAt = 0;
     let reasoningMenuTriggerLabel = "";
@@ -4926,6 +4928,8 @@ ${CODE_FENCE}
       if (pressed === "true" || pressed === "false") return pressed === "true";
       const checked = control.getAttribute("aria-checked");
       if (checked === "true" || checked === "false") return checked === "true";
+      const selected = control.getAttribute("aria-selected");
+      if (selected === "true" || selected === "false") return selected === "true";
       const dataState = control.getAttribute("data-state");
       if (dataState === "on" || dataState === "checked" || dataState === "active") {
         return true;
@@ -5575,6 +5579,34 @@ ${CODE_FENCE}
         }, delay);
       });
     }
+    function cancelToggleRecord() {
+      toggleRecordToken += 1;
+      for (const timer of toggleRecordTimers.splice(0)) window.clearTimeout(timer);
+    }
+    function observeToggleResult(control) {
+      cancelToggleRecord();
+      const token = toggleRecordToken;
+      const route = `${location.origin}${location.pathname}`;
+      const identity = {
+        mode: "toggle",
+        key: controlKey(control),
+        label: controlLabel(control)
+      };
+      for (const delay of [0, 120, 320, 700, 1200]) {
+        toggleRecordTimers.push(window.setTimeout(() => {
+          if (token !== toggleRecordToken || applyingReasoning || isEngineDormant()) return;
+          if (!state.rememberReasoning || route !== `${location.origin}${location.pathname}`) return;
+          const current = control.isConnected ? control : findRememberedControl(identity);
+          if (!current) return;
+          const on = controlOnState(current);
+          if (on === null) return;
+          const saved = readReasoningRecord();
+          if (saved?.mode === "toggle" && saved.key === identity.key && saved.label === identity.label && saved.on === on) return;
+          writeReasoningRecord({ ...identity, on, ts: Date.now() });
+          renderReasoningStatus();
+        }, delay));
+      }
+    }
     function pairOptionClick(target) {
       if (isToolControlElement(target) || toolScope.isInside(target)) return false;
       if (isInsideNavigationChrome(target)) return false;
@@ -5592,6 +5624,7 @@ ${CODE_FENCE}
       if (!explicitChoice && !(path.length && menuHasSelectionState(menu))) {
         return false;
       }
+      cancelToggleRecord();
       const triggerLabel = reasoningMenuTriggerLabel;
       const hint = rowHint(row);
       const ts = Date.now();
@@ -5637,13 +5670,9 @@ ${CODE_FENCE}
       reasoningMenuTriggerAt = Date.now();
       reasoningMenuTriggerLabel = labelBefore;
       if (keywordMatch) {
-        window.setTimeout(() => {
-          if (applyingReasoning || !control.isConnected) return;
-          const on = controlOnState(control);
-          if (on === null) return;
-          writeReasoningRecord({ mode: "toggle", label: labelBefore, on, ts: Date.now() });
-          renderReasoningStatus();
-        }, 0);
+        clearReasoningRestoreTimer();
+        reasoningRestoreDone = true;
+        observeToggleResult(control);
       }
       if (keywordMatch && explicitToggleState(control) !== null) return;
       observeControlChoice(control, labelBefore, startedAt);
@@ -5715,6 +5744,7 @@ ${CODE_FENCE}
           {
             type: "button",
             onclick: () => {
+              cancelToggleRecord();
               clearReasoningRecord();
               renderReasoningStatus();
             }
@@ -5732,6 +5762,9 @@ ${CODE_FENCE}
       if (saved.key) {
         const byKey = visible.find((node) => controlKey(node) === saved.key);
         if (byKey) return byKey;
+      }
+      if (saved.mode === "toggle") {
+        return visible.find((node) => controlLabel(node) === saved.label) ?? null;
       }
       if (/,\s*currently\b/i.test(saved.key || "")) {
         const prefix = String(saved.key).split(/,\s*currently\b/i)[0].trim();
@@ -6216,6 +6249,7 @@ ${CODE_FENCE}
     }
     function scheduleYuanbaoRecordSync(intent) {
       cancelYuanbaoRecordTimers();
+      cancelToggleRecord();
       for (const delay of [120, 420, 900]) {
         yuanbaoRecordTimers.push(
           window.setTimeout(() => {
@@ -13046,7 +13080,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.23";
+    const VERSION = "0.23.24";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
