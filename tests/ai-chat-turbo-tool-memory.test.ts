@@ -397,6 +397,94 @@ function createReasoning(
 }
 
 describe("reasoning toggle restore", () => {
+  it.each([
+    [false, 180],
+    [true, 180],
+    [false, 900],
+    [true, 900],
+  ])("records an asynchronously committed thinking state from %s after %s ms", async (initial, delay) => {
+    const fixture = installReasoningToggle({
+      "data-testid": "thinking-toggle",
+      "aria-pressed": String(initial),
+    });
+    fixture.button.addEventListener("click", () => {
+      window.setTimeout(() => {
+        fixture.button.setAttribute("aria-pressed", String(!initial));
+      }, Number(delay));
+    });
+    const reasoning = createReasoning();
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    try {
+      writeReasoningRecord({ mode: "toggle", label: "深度思考", on: Boolean(initial) });
+      reasoning.scheduleReasoningRestore();
+      fixture.button.click();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(readReasoningRecord()).toMatchObject({
+        mode: "toggle",
+        key: "thinking-toggle",
+        label: "深度思考",
+        on: !initial,
+      });
+      const freshPage = installReasoningToggle({
+        "data-testid": "thinking-toggle",
+        "aria-pressed": String(initial),
+      });
+      fixture.button.remove();
+      freshPage.button.addEventListener("click", () => {
+        freshPage.button.setAttribute("aria-pressed", String(!initial));
+      });
+      const restored = createReasoning();
+      restored.scheduleReasoningRestore();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(freshPage.button.getAttribute("aria-pressed")).toBe(String(!initial));
+      expect(freshPage.clicks).toHaveBeenCalledTimes(1);
+      restored.clearReasoningRestoreTimer();
+    } finally {
+      window.removeEventListener("click", reasoning.handleReasoningClick, true);
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
+  it("records the replacement control after a thinking click rebuilds the composer", async () => {
+    const fixture = installReasoningToggle({ "data-testid": "thinking-toggle", "aria-pressed": "false" });
+    fixture.button.addEventListener("click", () => {
+      const replacement = fixture.button.cloneNode(true) as HTMLButtonElement;
+      replacement.setAttribute("aria-pressed", "true");
+      fixture.button.replaceWith(replacement);
+    });
+    const reasoning = createReasoning();
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    try {
+      fixture.button.click();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(readReasoningRecord()).toMatchObject({ mode: "toggle", on: true });
+    } finally {
+      window.removeEventListener("click", reasoning.handleReasoningClick, true);
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
+  it("restores the saved toggle rather than the first reasoning control", () => {
+    const unrelated = installReasoningToggle({ "aria-pressed": "false" });
+    unrelated.button.textContent = "Reasoning level";
+    const thinking = installReasoningToggle({ "data-testid": "thinking-toggle", "aria-pressed": "false" });
+    writeReasoningRecord({ mode: "toggle", key: "thinking-toggle", label: "深度思考", on: true });
+    const reasoning = createReasoning();
+    reasoning.applyReasoningMemory();
+    expect(thinking.clicks).toHaveBeenCalledTimes(1);
+    expect(unrelated.clicks).not.toHaveBeenCalled();
+    reasoning.clearReasoningRestoreTimer();
+  });
+
+  it.each(["true", "false"])("records aria-selected=%s even when a popup has a closed data-state", async (selected) => {
+    const fixture = installReasoningToggle({ "aria-selected": selected, "data-state": "closed" });
+    const reasoning = createReasoning();
+    reasoning.handleReasoningClick(press(fixture.button));
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(readReasoningRecord()).toMatchObject({ mode: "toggle", on: selected === "true" });
+    reasoning.clearReasoningRestoreTimer();
+  });
+
   it("does not record a navigation trigger as a reasoning choice", async () => {
     const sidebar = el("aside", { id: "chatgpt-sidebar" }, ["Your chats"]);
     const trigger = el("button", {

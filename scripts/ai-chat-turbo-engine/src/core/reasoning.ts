@@ -93,6 +93,8 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   const yuanbaoRecordTimers: number[] = [];
   let conversationKey = `${location.origin}${location.pathname}`;
   let reasoningSettleTimer = 0;
+  const toggleRecordTimers: number[] = [];
+  let toggleRecordToken = 0;
   // 最近点开的控件：弹层里的选项点击时用来把“哪个控件的哪个选项”配对
   let reasoningMenuTrigger: HTMLElement | null = null;
   let reasoningMenuTriggerAt = 0;
@@ -187,6 +189,8 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (pressed === "true" || pressed === "false") return pressed === "true";
     const checked = control.getAttribute("aria-checked");
     if (checked === "true" || checked === "false") return checked === "true";
+    const selected = control.getAttribute("aria-selected");
+    if (selected === "true" || selected === "false") return selected === "true";
     const dataState = control.getAttribute("data-state");
     if (dataState === "on" || dataState === "checked" || dataState === "active") {
       return true;
@@ -969,6 +973,36 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     });
   }
 
+  function cancelToggleRecord(): void {
+    toggleRecordToken += 1;
+    for (const timer of toggleRecordTimers.splice(0)) window.clearTimeout(timer);
+  }
+
+  function observeToggleResult(control: HTMLElement): void {
+    cancelToggleRecord();
+    const token = toggleRecordToken;
+    const route = `${location.origin}${location.pathname}`;
+    const identity: ReasoningRecord = {
+      mode: "toggle",
+      key: controlKey(control),
+      label: controlLabel(control),
+    };
+    for (const delay of [0, 120, 320, 700, 1200]) {
+      toggleRecordTimers.push(window.setTimeout(() => {
+        if (token !== toggleRecordToken || applyingReasoning || isEngineDormant()) return;
+        if (!state.rememberReasoning || route !== `${location.origin}${location.pathname}`) return;
+        const current = control.isConnected ? control : findRememberedControl(identity);
+        if (!current) return;
+        const on = controlOnState(current);
+        if (on === null) return;
+        const saved = readReasoningRecord();
+        if (saved?.mode === "toggle" && saved.key === identity.key && saved.label === identity.label && saved.on === on) return;
+        writeReasoningRecord({ ...identity, on, ts: Date.now() });
+        renderReasoningStatus();
+      }, delay));
+    }
+  }
+
   function pairOptionClick(target: Element): boolean {
     if (isToolControlElement(target) || toolScope.isInside(target)) return false;
     if (isInsideNavigationChrome(target)) return false;
@@ -987,6 +1021,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (!explicitChoice && !(path.length && menuHasSelectionState(menu))) {
       return false;
     }
+    cancelToggleRecord();
     const triggerLabel = reasoningMenuTriggerLabel;
     const hint = rowHint(row);
     const ts = Date.now();
@@ -1039,13 +1074,9 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     reasoningMenuTriggerLabel = labelBefore;
 
     if (keywordMatch) {
-      window.setTimeout(() => {
-        if (applyingReasoning || !control.isConnected) return;
-        const on = controlOnState(control);
-        if (on === null) return; // 状态不可读，记了也安全不了
-        writeReasoningRecord({ mode: "toggle", label: labelBefore, on, ts: Date.now() });
-        renderReasoningStatus();
-      }, 0);
+      clearReasoningRestoreTimer();
+      reasoningRestoreDone = true;
+      observeToggleResult(control);
     }
 
     if (keywordMatch && explicitToggleState(control) !== null) return;
@@ -1129,6 +1160,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
         {
           type: "button",
           onclick: () => {
+            cancelToggleRecord();
             clearReasoningRecord();
             renderReasoningStatus();
           },
@@ -1152,6 +1184,9 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (saved.key) {
       const byKey = visible.find((node) => controlKey(node) === saved.key);
       if (byKey) return byKey;
+    }
+    if (saved.mode === "toggle") {
+      return visible.find((node) => controlLabel(node) === saved.label) ?? null;
     }
     if (/,\s*currently\b/i.test(saved.key || "")) {
       const prefix = String(saved.key).split(/,\s*currently\b/i)[0].trim();
@@ -1769,6 +1804,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
 
   function scheduleYuanbaoRecordSync(intent: "model" | "mode"): void {
     cancelYuanbaoRecordTimers();
+    cancelToggleRecord();
     for (const delay of [120, 420, 900]) {
       yuanbaoRecordTimers.push(
         window.setTimeout(() => {
