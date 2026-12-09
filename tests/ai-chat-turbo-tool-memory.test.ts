@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+/// <reference types="vitest/jsdom" />
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createToolPopupScope } from "../scripts/ai-chat-turbo-engine/src/core/tool-scope";
 import {
@@ -97,6 +98,7 @@ function hover(node: Element): void {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  jsdom.reconfigure({ url: "https://example.test/" });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(visibleRect);
   installMemoryStorage();
   window.localStorage.clear();
@@ -109,6 +111,7 @@ afterEach(() => {
   document.body.replaceChildren();
   window.localStorage.clear();
   setEngineActive(false);
+  jsdom.reconfigure({ url: "https://example.test/" });
 });
 
 interface ToolFixture {
@@ -396,7 +399,258 @@ function createReasoning(
   });
 }
 
+function installChatGptComposer(): HTMLElement {
+  const composer = el("div", { "data-chatgpt-composer": "true" });
+  document.body.append(composer);
+  return composer;
+}
+
+function makeChatGptToggle(composer: HTMLElement, on: boolean): HTMLButtonElement {
+  const toggle = el("button", {
+    "data-testid": "chatgpt-thinking-toggle",
+    "aria-label": "Thinking",
+    "aria-pressed": String(on),
+  }, ["Thinking"]);
+  composer.append(toggle);
+  return toggle;
+}
+
 describe("reasoning toggle restore", () => {
+  it.each([true, false])("records a committed ChatGPT toggle change to %s independently of its choice", async (on) => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/c/first" });
+    const composer = installChatGptComposer();
+    const toggle = makeChatGptToggle(composer, !on);
+    toggle.addEventListener("click", () => window.setTimeout(() => {
+      toggle.setAttribute("aria-pressed", String(on));
+    }, 120));
+    writeReasoningRecord({ mode: "choice", key: "reasoning-menu", controlLabel: "Thinking effort", option: "High", ts: 10 });
+    const reasoning = createReasoning();
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    try {
+      toggle.click();
+      expect(readReasoningRecord(undefined, "toggle")).toBeNull();
+      await vi.advanceTimersByTimeAsync(320);
+      expect(readReasoningRecord(undefined, "toggle")).toMatchObject({ mode: "toggle", on });
+      expect(readReasoningRecord(undefined, "choice")).toMatchObject({ option: "High" });
+    } finally {
+      window.removeEventListener("click", reasoning.handleReasoningClick, true);
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
+  it("records ChatGPT reasoning choices only after selection commits", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/c/first" });
+    const composer = installChatGptComposer();
+    const trigger = el("button", {
+      id: "reasoning-trigger", "data-testid": "reasoning-menu", "aria-label": "Thinking effort",
+      "aria-haspopup": "menu", "aria-expanded": "false", "aria-controls": "reasoning-menu-panel",
+    }, ["Thinking effort"]);
+    const menu = el("div", { id: "reasoning-menu-panel", role: "menu" });
+    const medium = el("button", { role: "menuitemradio", "aria-checked": "true" }, ["Medium"]);
+    const high = el("button", { role: "menuitemradio", "aria-checked": "false" }, ["High"]);
+    menu.append(medium, high);
+    trigger.addEventListener("click", () => {
+      trigger.setAttribute("aria-expanded", "true");
+      document.body.append(menu);
+    });
+    let accepted = false;
+    high.addEventListener("click", () => {
+      if (accepted) high.setAttribute("aria-checked", "true");
+      trigger.setAttribute("aria-expanded", "false");
+      menu.remove();
+    });
+    composer.append(trigger);
+    writeReasoningRecord({ mode: "toggle", key: "chatgpt-thinking-toggle", label: "Thinking", on: false });
+    writeReasoningRecord({ mode: "choice", key: "reasoning-menu", controlLabel: "Thinking effort", option: "Medium" });
+    const reasoning = createReasoning();
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    try {
+      trigger.click();
+      high.click();
+      await vi.runAllTimersAsync();
+      expect(readReasoningRecord(undefined, "choice")).toMatchObject({ option: "Medium" });
+
+      accepted = true;
+      trigger.click();
+      high.click();
+      expect(readReasoningRecord(undefined, "choice")).toMatchObject({ option: "Medium" });
+      await vi.runAllTimersAsync();
+      expect(readReasoningRecord(undefined, "choice")).toMatchObject({
+        mode: "choice", key: "reasoning-menu", option: "High", path: [],
+      });
+      expect(readReasoningRecord(undefined, "toggle")).toMatchObject({ on: false });
+    } finally {
+      window.removeEventListener("click", reasoning.handleReasoningClick, true);
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
+  it("restores both ChatGPT preferences on a new route through late menu rows without moving focus", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/c/first" });
+    writeReasoningRecord({ mode: "toggle", key: "chatgpt-thinking-toggle", label: "Thinking", on: true });
+    writeReasoningRecord({ mode: "choice", key: "reasoning-menu", controlLabel: "Thinking effort", option: "High", path: [] });
+    history.pushState(null, "", "/c/second");
+    const composer = installChatGptComposer();
+    const input = el("textarea");
+    composer.append(input);
+    input.focus();
+    const toggle = makeChatGptToggle(composer, false);
+    toggle.addEventListener("click", () => toggle.setAttribute("aria-pressed", "true"));
+    const trigger = el("button", {
+      id: "reasoning-trigger", "data-testid": "reasoning-menu", "aria-label": "Thinking effort",
+      "aria-haspopup": "menu", "aria-expanded": "false", "aria-controls": "reasoning-menu-panel",
+    }, ["Thinking effort"]);
+    const menu = el("div", { id: "reasoning-menu-panel", role: "menu" });
+    const restored = { high: null as HTMLButtonElement | null };
+    const medium = el("button", { role: "menuitemradio", "aria-checked": "true" }, ["Medium"]);
+    menu.append(medium);
+    trigger.addEventListener("click", () => {
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      trigger.setAttribute("aria-expanded", "true");
+      document.body.append(menu);
+      const mountFocus = new Event("focusScope.autoFocusOnMount", { cancelable: true });
+      medium.dispatchEvent(mountFocus);
+      expect(mountFocus.defaultPrevented).toBe(true);
+      window.setTimeout(() => {
+        restored.high = el("button", { role: "menuitemradio", "aria-checked": "false" }, ["High"]);
+        menu.append(restored.high);
+        restored.high.addEventListener("click", () => {
+          restored.high?.setAttribute("aria-checked", "true");
+          trigger.setAttribute("aria-expanded", "false");
+          const unmountFocus = new Event("focusScope.autoFocusOnUnmount", { cancelable: true });
+          medium.dispatchEvent(unmountFocus);
+          expect(unmountFocus.defaultPrevented).toBe(true);
+          menu.remove();
+        });
+      }, 200);
+    });
+    composer.append(trigger);
+    const reasoning = createReasoning();
+    reasoning.scheduleReasoningRestore();
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(restored.high?.getAttribute("aria-checked")).toBe("true");
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(input);
+    } finally {
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
+  it("records a ChatGPT choice clicked in a menu the user opened after a SPA route change", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/c/first" });
+    const reasoning = createReasoning();
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    try {
+      reasoning.scheduleReasoningRestore();
+      history.pushState(null, "", "/c/second");
+      await vi.advanceTimersByTimeAsync(0);
+
+      const composer = installChatGptComposer();
+      const trigger = el("button", {
+        id: "reasoning-trigger", "data-testid": "reasoning-menu", "aria-label": "Thinking effort",
+        "aria-haspopup": "menu", "aria-expanded": "false", "aria-controls": "reasoning-menu-panel",
+      }, ["Thinking effort"]);
+      const menu = el("div", { id: "reasoning-menu-panel", role: "menu" });
+      const medium = el("button", { role: "menuitemradio", "aria-checked": "true" }, ["Medium"]);
+      const high = el("button", { role: "menuitemradio", "aria-checked": "false" }, ["High"]);
+      menu.append(medium, high);
+      trigger.addEventListener("click", () => {
+        trigger.setAttribute("aria-expanded", "true");
+        document.body.append(menu);
+      });
+      high.addEventListener("click", () => {
+        medium.setAttribute("aria-checked", "false");
+        high.setAttribute("aria-checked", "true");
+        trigger.setAttribute("aria-expanded", "false");
+        menu.remove();
+      });
+      composer.append(trigger);
+      trigger.click();
+      high.click();
+      expect(readReasoningRecord(undefined, "choice")).toBeNull();
+      await vi.runAllTimersAsync();
+      expect(readReasoningRecord(undefined, "choice")).toMatchObject({ option: "High", path: [] });
+    } finally {
+      window.removeEventListener("click", reasoning.handleReasoningClick, true);
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
+  it("waits for ChatGPT composer mutations without periodically querying the document", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/c/first" });
+    const reasoning = createReasoning();
+    writeReasoningRecord({ mode: "toggle", key: "chatgpt-thinking-toggle", label: "Thinking", on: false });
+    reasoning.scheduleReasoningRestore();
+    try {
+      await vi.advanceTimersByTimeAsync(50);
+      const query = vi.spyOn(document, "querySelector");
+      const queryAll = vi.spyOn(document, "querySelectorAll");
+      document.body.append(el("article", {}, ["Unrelated conversation turn"]));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(query).not.toHaveBeenCalled();
+      expect(queryAll).not.toHaveBeenCalled();
+
+      const composer = installChatGptComposer();
+      const toggle = makeChatGptToggle(composer, true);
+      toggle.addEventListener("click", () => toggle.setAttribute("aria-pressed", "false"));
+      await vi.advanceTimersByTimeAsync(50);
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    } finally {
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
+  it("cancels a pending restore when the user starts operating the ChatGPT page", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/c/first" });
+    const reasoning = createReasoning();
+    writeReasoningRecord({ mode: "toggle", key: "chatgpt-thinking-toggle", label: "Thinking", on: true });
+    reasoning.scheduleReasoningRestore();
+    await vi.advanceTimersByTimeAsync(50);
+    const composer = installChatGptComposer();
+    const toggle = makeChatGptToggle(composer, false);
+    const click = vi.fn(() => toggle.setAttribute("aria-pressed", "true"));
+    toggle.addEventListener("click", click);
+    const input = el("textarea");
+    composer.append(input);
+    input.focus();
+    reasoning.handleRestoreInteraction({ isTrusted: true, target: input } as unknown as Event);
+    await vi.runAllTimersAsync();
+    expect(click).not.toHaveBeenCalled();
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(document.activeElement).toBe(input);
+    reasoning.clearReasoningRestoreTimer();
+  });
+
+  it("stops recording and restoring ChatGPT preferences when reasoning memory is disabled", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/c/first" });
+    const state = createEngineState();
+    const reasoning = createReasoning(state);
+    writeReasoningRecord({ mode: "toggle", key: "chatgpt-thinking-toggle", label: "Thinking", on: false });
+    const toggle = makeChatGptToggle(installChatGptComposer(), true);
+    toggle.addEventListener("click", () => {
+      toggle.setAttribute("aria-pressed", String(toggle.getAttribute("aria-pressed") !== "true"));
+    });
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    try {
+      reasoning.scheduleReasoningRestore();
+      state.rememberReasoning = false;
+      reasoning.scheduleReasoningRestore();
+      await vi.runAllTimersAsync();
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+      toggle.click();
+      toggle.click();
+      await vi.runAllTimersAsync();
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(readReasoningRecord(undefined, "toggle")).toMatchObject({ on: false });
+    } finally {
+      window.removeEventListener("click", reasoning.handleReasoningClick, true);
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
   it.each([
     [false, 180],
     [true, 180],

@@ -1,4 +1,7 @@
 import {
+  CHATGPT_COMPOSER_SELECTOR,
+  CHATGPT_MENU_AUTOFOCUS,
+  CHATGPT_REASONING_MENU_SELECTOR,
   CHOICE_OPTION_SELECTOR,
   CHOICE_RADIO_SELECTOR,
   REASONING_CONTROL_PATTERN,
@@ -25,6 +28,7 @@ import {
   clearReasoningRecord,
   loadReasoningMemory,
   readReasoningRecord,
+  readReasoningRecords,
   saveReasoningMemory,
   writeReasoningRecord,
   type ReasoningRecord,
@@ -55,6 +59,7 @@ export interface ReasoningDeps {
 }
 
 export interface ReasoningUtils {
+  handleRestoreInteraction(event: Event): void;
   handleReasoningClick(event: MouseEvent): void;
   handleDehydratedClick(event: MouseEvent): void;
   renderReasoningStatus(): void;
@@ -80,14 +85,23 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   const restoreCoordinator = providedCoordinator ?? createRestoreCoordinator();
 
   let reasoningStatusNode: HTMLElement | null = null;
-  let reasoningRestoreTimer = 0;
-  let reasoningRestoreAttempts = 0;
+  let reasoningRestoreObserver: MutationObserver | null = null;
+  let chatGptMenuObserver: MutationObserver | null = null;
+  let chatGptMenuDeadline = 0;
+  let restoringChatGptTrigger: HTMLElement | null = null;
+  let restoringChatGptRoot: HTMLElement | null = null;
+  let chatGptMenuFocusGuard: AbortController | null = null;
+  let chatGptToggleCheck: (() => void) | null = null;
+  let cancelChatGptChoiceRecord: (() => void) | null = null;
+  let reasoningRestoreFrame = 0;
+  let reasoningRestoreDeadline = 0;
+  let reasoningRestoreRunning = false;
+  let reasoningRestoreRetryPending = false;
   let reasoningRestoreDone = false;
-  let reasoningRestorePending = false;
-  let yuanbaoMissingTriggerAttempts = 0;
   let applyingReasoning = false;
   let restoreToken = 0;
   const correctedToggleAttempts = new Set<string>();
+  const chatGptToggleAttempts = new Map<string, HTMLElement[]>();
   const choiceRestoreAttempts = new Map<string, number>();
   const popupCloseTimers: number[] = [];
   const yuanbaoRecordTimers: number[] = [];
@@ -107,9 +121,11 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   let yuanbaoAppliedKey = "";
   let yuanbaoAppliedAt = 0;
   const YUANBAO_APPLIED_WINDOW_MS = 15000;
+  const REASONING_RESTORE_TIMEOUT_MS = 10000;
+  const CHATGPT_MENU_TIMEOUT_MS = 1800;
+  const CHATGPT_TOGGLE_SETTLE_MS = 800;
 
   function setReasoningPending(value: boolean): void {
-    reasoningRestorePending = value;
     restoreCoordinator.setPending("reasoning", value);
   }
 
@@ -147,6 +163,13 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       const controlled = document.getElementById(id);
       return controlled ? isInsideNavigationChrome(controlled) : false;
     });
+  }
+
+  function isReasoningControl(control: HTMLElement): boolean {
+    return [controlLabel(control), control.getAttribute("aria-label"),
+      control.getAttribute("title"), controlKey(control)].some(
+      (label) => label !== null && REASONING_CONTROL_PATTERN.test(label),
+    );
   }
 
   function controlLabel(control: HTMLElement): string {
@@ -220,11 +243,13 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   }
 
   function controlKey(control: Element): string {
+    const label = control.getAttribute("aria-label");
     const raw =
       control.getAttribute("data-test-id") ||
       control.getAttribute("data-testid") ||
+      (isChatGptHost() ? label : null) ||
       control.id ||
-      control.getAttribute("aria-label") ||
+      label ||
       "";
     return String(raw).replace(/\s+/g, " ").trim().slice(0, 60);
   }
@@ -245,6 +270,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (nextKey === conversationKey) return;
     conversationKey = nextKey;
     correctedToggleAttempts.clear();
+    chatGptToggleAttempts.clear();
     choiceRestoreAttempts.clear();
   }
 
@@ -287,13 +313,15 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   }
 
   function restoreIsStale(token: number): boolean {
-    return token !== restoreToken;
+    return token !== restoreToken || isEngineDormant() || !state.rememberReasoning ||
+      `${location.origin}${location.pathname}` !== conversationKey;
   }
 
   function settleToggleCorrection(
     control: HTMLElement,
     desired: boolean,
     token: number,
+    done: () => void,
   ): void {
     let attempts = 0;
     const check = (): void => {
@@ -303,11 +331,37 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       const current = controlOnState(control);
       if (current === desired || attempts >= 8 || !control.isConnected) {
         applyingReasoning = false;
+        done();
         return;
       }
       reasoningSettleTimer = window.setTimeout(check, 100);
     };
     check();
+  }
+
+  function settleChatGptToggle(
+    control: HTMLElement,
+    saved: ReasoningRecord,
+    done: (found: boolean) => void,
+  ): void {
+    const token = restoreToken;
+    const finish = (found: boolean): void => {
+      window.clearTimeout(reasoningSettleTimer);
+      reasoningSettleTimer = 0;
+      chatGptToggleCheck = null;
+      applyingReasoning = false;
+      done(found);
+    };
+    chatGptToggleCheck = () => {
+      if (restoreIsStale(token)) return;
+      const current = control.isConnected ? control : findRememberedControl(saved);
+      if (current && controlOnState(current) === saved.on) finish(true);
+      else if (current && current !== control) finish(false);
+    };
+    reasoningSettleTimer = window.setTimeout(() => {
+      if (!restoreIsStale(token)) finish(control.isConnected);
+    }, CHATGPT_TOGGLE_SETTLE_MS);
+    chatGptToggleCheck();
   }
 
   function isDropdownTrigger(control: Element): boolean {
@@ -333,15 +387,19 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     document.dispatchEvent(esc);
   }
 
-  function closeOpenPopup(control: HTMLElement | null = null): void {
+  function closeOpenPopup(control: HTMLElement, token: number): void {
+    if (restoreIsStale(token) || !control.isConnected) return;
+    if (isChatGptHost()) {
+      closeChatGptMenu(control);
+      return;
+    }
     dispatchEscape();
     // Yuanbao's thinking-mode switcher is a hover popup and has no Escape
     // handler. Its trigger owns aria-expanded, so click the trigger when the
     // panel is still open after the key event.
-    const trigger = control ?? reasoningMenuTrigger;
-    if (!trigger || !trigger.isConnected) return;
+    const trigger = control;
     const settle = (remaining: number): void => {
-      if (!trigger.isConnected) return;
+      if (restoreIsStale(token) || !trigger.isConnected) return;
       if (trigger.getAttribute("aria-expanded") !== "true") return;
       if (!clickControlOnce(trigger)) return;
       if (remaining <= 1) return;
@@ -395,7 +453,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   function rowLabel(node: HTMLElement): string {
     const structured = rowScopedText(node, ".label");
     if (structured) return structured;
-    const line = (node.innerText || "").split("\n").find((part) => part.trim());
+    const line = (node.innerText || node.textContent || "").split("\n").find((part) => part.trim());
     return line ? line.replace(/\s+/g, " ").trim() : "";
   }
 
@@ -451,11 +509,11 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     return menu && menuHasSelectionState(menu) ? false : null;
   }
 
-  function choicePathForRow(row: Element): string[] {
+  function choicePathForRow(row: Element, root?: HTMLElement): string[] | null {
     const path: string[] = [];
     let menu: Element | null = row.closest(REASONING_MENU_SELECTOR);
     let depth = 0;
-    while (menu && depth < 5) {
+    while (menu && menu !== root && depth < 5) {
       const menuId = menu.id;
       if (!menuId) break;
       const parent = Array.from(
@@ -477,7 +535,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       menu = owner;
       depth += 1;
     }
-    return path;
+    return !root || menu === root ? path : null;
   }
 
   function choiceRowForTarget(target: Element): HTMLElement | null {
@@ -656,7 +714,192 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (!row || !row.isConnected) return null;
     const option = rowLabel(row);
     if (!option) return null;
-    return { option, hint: rowHint(row), path: choicePathForRow(row) };
+    return { option, hint: rowHint(row), path: choicePathForRow(row) ?? [] };
+  }
+
+  function stopWatchingChatGptMenu(): void {
+    chatGptMenuObserver?.disconnect();
+    chatGptMenuObserver = null;
+    window.clearTimeout(chatGptMenuDeadline);
+    chatGptMenuDeadline = 0;
+  }
+
+  function ownedChatGptMenu(trigger: HTMLElement): HTMLElement | null {
+    const id = trigger.getAttribute("aria-controls");
+    const menu = id ? document.getElementById(id) : null;
+    if (menu?.matches(CHATGPT_REASONING_MENU_SELECTOR)) return menu;
+    if (!trigger.id || trigger.getAttribute("aria-expanded") !== "true") return null;
+    const labelled = `:is(${CHATGPT_REASONING_MENU_SELECTOR})[aria-labelledby]`;
+    const matches = Array.from(document.querySelectorAll<HTMLElement>(labelled))
+      .filter((candidate) => candidate.getAttribute("aria-labelledby")?.split(/\s+/).includes(trigger.id));
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  function closeChatGptMenu(trigger: HTMLElement): void {
+    const menu = ownedChatGptMenu(trigger);
+    if (!menu || !nodeVisible(menu)) return;
+    menu.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Escape", code: "Escape", bubbles: true, cancelable: true,
+    }));
+  }
+
+  function preventMenuFocus(event: Event): void {
+    const trigger = restoringChatGptTrigger;
+    const target = event.target;
+    if (!trigger || !(target instanceof HTMLElement) || !ownedChatGptMenu(trigger)?.contains(target)) return;
+    event.preventDefault();
+    const guard = chatGptMenuFocusGuard?.signal;
+    target.addEventListener(CHATGPT_MENU_AUTOFOCUS.unmount, (unmount) => unmount.preventDefault(), {
+      once: true, ...(guard ? { signal: guard } : {}),
+    });
+  }
+
+  function openChatGptMenu(trigger: HTMLElement): void {
+    if (ownedChatGptMenu(trigger) && trigger.getAttribute("aria-expanded") === "true") return;
+    const activated = typeof PointerEvent !== "function" ||
+      trigger.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, cancelable: true, button: 0, buttons: 1, pointerType: "mouse", isPrimary: true,
+      }));
+    if (activated && trigger.getAttribute("aria-expanded") !== "true") clickControlOnce(trigger);
+  }
+
+  function waitForChatGptMenuRow(
+    trigger: HTMLElement,
+    options: {
+      token: number;
+      find: (menu: HTMLElement) => HTMLElement | null;
+      done: (row: HTMLElement | null) => void;
+    },
+  ): void {
+    let watchedMenu: HTMLElement | null = null;
+    const settle = (row: HTMLElement | null): void => {
+      stopWatchingChatGptMenu();
+      if (!restoreIsStale(options.token)) options.done(row);
+    };
+    const check = (): void => {
+      if (restoreIsStale(options.token)) return;
+      const menu = ownedChatGptMenu(trigger);
+      if (menu && menu !== watchedMenu) {
+        watchedMenu = menu;
+        chatGptMenuObserver?.disconnect();
+        observeTrigger();
+        if (menu.parentElement) chatGptMenuObserver?.observe(menu.parentElement, { childList: true });
+        chatGptMenuObserver?.observe(menu, {
+          childList: true, subtree: true, characterData: true, attributes: true,
+          attributeFilter: ["aria-checked", "aria-selected", "aria-haspopup", "aria-disabled", "data-state", "disabled", "hidden", "role"],
+        });
+      }
+      const row = menu && nodeVisible(menu) ? options.find(menu) : null;
+      if (row) settle(row);
+    };
+    const observeTrigger = (): void => {
+      chatGptMenuObserver?.observe(trigger, {
+        attributes: true, attributeFilter: ["aria-controls", "aria-expanded", "id"],
+      });
+    };
+    chatGptMenuObserver = new MutationObserver((records) => {
+      if (watchedMenu || records.some((record) => record.target === trigger ||
+        Array.from(record.addedNodes).some((node) => containsSelector(node, CHATGPT_REASONING_MENU_SELECTOR)))) check();
+    });
+    chatGptMenuObserver.observe(document.body, { childList: true, subtree: true });
+    observeTrigger();
+    chatGptMenuDeadline = window.setTimeout(() => settle(null), CHATGPT_MENU_TIMEOUT_MS);
+    check();
+  }
+
+  function restoreChatGptChoice(
+    saved: ReasoningRecord,
+    trigger: HTMLElement,
+    done: () => void,
+  ): void {
+    if (ownedChatGptMenu(trigger) && trigger.getAttribute("aria-expanded") === "true") {
+      done();
+      return;
+    }
+    const token = beginRestore();
+    const path = saved.path ?? [];
+    const visit = (opener: HTMLElement, depth: number): void => {
+      if (restoreIsStale(token)) return;
+      restoringChatGptTrigger = opener;
+      openChatGptMenu(opener);
+      const leaf = depth === path.length;
+      waitForChatGptMenuRow(opener, {
+        token,
+        find: (menu) => {
+          const row = leaf ? findExactChoiceRow(menu, saved.option ?? "") : findPathParent(menu, path[depth]);
+          return row?.matches(":disabled, [aria-disabled='true']") ? null : row;
+        },
+        done: (row) => {
+          if (row && !leaf) {
+            visit(row, depth + 1);
+            return;
+          }
+          if (row && choiceRowIsSelected(row) !== true) clickControlOnce(interactiveTarget(row));
+          closeOpenPopup(trigger, token);
+          stopChatGptMenuFocusGuard();
+          applyingReasoning = false;
+          done();
+        },
+      });
+    };
+    applyingReasoning = true;
+    restoringChatGptRoot = trigger;
+    chatGptMenuFocusGuard = new AbortController();
+    document.addEventListener(CHATGPT_MENU_AUTOFOCUS.mount, preventMenuFocus, true);
+    visit(trigger, 0);
+  }
+
+  function stopChatGptMenuFocusGuard(): void {
+    restoringChatGptTrigger = null;
+    restoringChatGptRoot = null;
+    chatGptMenuFocusGuard = null;
+    document.removeEventListener(CHATGPT_MENU_AUTOFOCUS.mount, preventMenuFocus, true);
+  }
+
+  function recordChatGptChoice(
+    trigger: HTMLElement,
+    row: HTMLElement,
+    record: ReasoningRecord,
+  ): void {
+    cancelChatGptChoiceRecord?.();
+    const route = location.pathname;
+    const menu = row.closest<HTMLElement>(CHATGPT_REASONING_MENU_SELECTOR);
+    const labelBefore = controlLabel(trigger);
+    const observer = new MutationObserver(check);
+    const timer = window.setTimeout(() => {
+      check();
+      stop();
+    }, CHATGPT_MENU_TIMEOUT_MS);
+    function stop(): void {
+      observer.disconnect();
+      window.clearTimeout(timer);
+      if (cancelChatGptChoiceRecord === stop) cancelChatGptChoiceRecord = null;
+    }
+    function check(): void {
+      if (cancelChatGptChoiceRecord !== stop || !state.rememberReasoning || isEngineDormant()) return;
+      if (location.pathname !== route) {
+        stop();
+        return;
+      }
+      const currentTrigger = trigger.isConnected ? trigger : findRememberedControl(record);
+      const currentMenu = currentTrigger && ownedChatGptMenu(currentTrigger);
+      const currentRow = currentMenu ? findExactChoiceRow(currentMenu, record.option ?? "") : null;
+      const label = currentTrigger ? controlLabel(currentTrigger) : "";
+      const labelChanged = currentTrigger && label !== labelBefore && choiceLooksApplied(record, currentTrigger);
+      if (choiceRowSelected(row) !== true && choiceRowSelected(currentRow) !== true && !labelChanged) return;
+      stop();
+      writeReasoningRecord(labelChanged ? { ...record, resultLabel: label } : record);
+      renderReasoningStatus();
+    }
+    cancelChatGptChoiceRecord = stop;
+    const changes = {
+      attributes: true, childList: true, characterData: true, subtree: true,
+      attributeFilter: ["aria-controls", "aria-expanded", "aria-label", "aria-checked", "aria-selected", "data-state", "class"],
+    };
+    observer.observe(trigger.closest(CHATGPT_COMPOSER_SELECTOR) ?? trigger, changes);
+    if (menu) observer.observe(menu, changes);
+    if (menu?.parentElement) observer.observe(menu.parentElement, { childList: true });
+    queueMicrotask(check);
   }
 
   function restorePathChoice(
@@ -682,10 +925,10 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       settled = true;
       if (restoreIsStale(token)) return;
       const info = ok ? choiceRowInfo(lastRow) : null;
-      window.setTimeout(() => closeOpenPopup(control), 100);
+      window.setTimeout(() => closeOpenPopup(control, token), 100);
       if (info) {
         window.setTimeout(() => {
-          if (control.isConnected) upgradeChoiceRecord(saved, control, info);
+          if (!restoreIsStale(token) && control.isConnected) upgradeChoiceRecord(saved, control, info);
         }, 300);
       }
       applyingReasoning = false;
@@ -777,7 +1020,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       window.setTimeout(() => {
         if (settled) return;
         if (restoreIsStale(token)) return;
-        closeOpenPopup(control);
+        closeOpenPopup(control, token);
         window.setTimeout(() => {
           if (settled) return;
           openRoot((menu) => {
@@ -841,10 +1084,10 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       settled = true;
       if (restoreIsStale(restoreId)) return;
       const info = ok ? choiceRowInfo(lastRow) : null;
-      window.setTimeout(() => closeOpenPopup(control), 100);
+      window.setTimeout(() => closeOpenPopup(control, restoreId), 100);
       if (info) {
         window.setTimeout(() => {
-          if (control.isConnected) upgradeChoiceRecord(saved, control, info);
+          if (!restoreIsStale(restoreId) && control.isConnected) upgradeChoiceRecord(saved, control, info);
         }, 300);
       }
       applyingReasoning = false;
@@ -884,7 +1127,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
             return;
           }
           if (deep >= 6) {
-            closeOpenPopup(control);
+            closeOpenPopup(control, restoreId);
             finish(false, true);
             return;
           }
@@ -897,7 +1140,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       if (attempt >= 8) {
         // 没找到就关掉菜单，不留一个弹层挡着用户
         const menuWasOpen = hasVisibleMenu();
-        closeOpenPopup(control);
+        closeOpenPopup(control, restoreId);
         finish(false, menuWasOpen);
         return;
       }
@@ -910,8 +1153,9 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
         return;
       }
       // 下一层要重新展开弹层；先关掉，避免停在中间状态
-      closeOpenPopup(control);
+      closeOpenPopup(control, restoreId);
       window.setTimeout(() => {
+        if (settled || restoreIsStale(restoreId)) return;
         triggerSendButton(interactiveTarget(control));
         window.setTimeout(() => step(0), 350);
       }, 200);
@@ -926,14 +1170,17 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     labelBefore: string,
     startedAt: number,
   ): void {
+    const route = location.href;
     [400, 900, 1600, 2600].forEach((delay) => {
       window.setTimeout(() => {
+        if (!state.rememberReasoning || isEngineDormant() || location.href !== route) return;
+        if (reasoningMenuTrigger !== control || reasoningMenuTriggerAt !== startedAt) return;
         if (applyingReasoning || !control.isConnected) return;
         const labelNow = controlLabel(control);
         if (!labelNow || labelNow === labelBefore) return;
         if (isNavigationControl(control)) return;
         const memory = loadReasoningMemory();
-        const saved = readReasoningRecord(memory);
+        const saved = readReasoningRecord(memory, "choice");
         if (saved && saved.mode === "choice") {
           // A path-aware record from this same click is richer than the label.
           if (startedAt && saved.ts && saved.ts >= startedAt) return;
@@ -957,13 +1204,15 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   }
 
   function captureChoiceResult(trigger: HTMLElement, record: ReasoningRecord): void {
+    const route = location.href;
     [300, 700, 1400, 2400].forEach((delay) => {
       window.setTimeout(() => {
+        if (!state.rememberReasoning || isEngineDormant() || location.href !== route) return;
         if (applyingReasoning || !trigger.isConnected) return;
         const labelNow = controlLabel(trigger);
         if (!labelNow || labelNow === record.controlLabel) return;
         const memory = loadReasoningMemory();
-        const saved = readReasoningRecord(memory);
+        const saved = readReasoningRecord(memory, "choice");
         if (!saved || saved.mode !== "choice" || saved.ts !== record.ts) return;
         if (saved.resultLabel === labelNow) return;
         saved.resultLabel = labelNow;
@@ -982,24 +1231,30 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     cancelToggleRecord();
     const token = toggleRecordToken;
     const route = `${location.origin}${location.pathname}`;
+    const chatGpt = isChatGptHost();
+    const before = chatGpt ? controlOnState(control) : null;
     const identity: ReasoningRecord = {
       mode: "toggle",
       key: controlKey(control),
       label: controlLabel(control),
     };
-    for (const delay of [0, 120, 320, 700, 1200]) {
-      toggleRecordTimers.push(window.setTimeout(() => {
-        if (token !== toggleRecordToken || applyingReasoning || isEngineDormant()) return;
-        if (!state.rememberReasoning || route !== `${location.origin}${location.pathname}`) return;
-        const current = control.isConnected ? control : findRememberedControl(identity);
-        if (!current) return;
-        const on = controlOnState(current);
-        if (on === null) return;
-        const saved = readReasoningRecord();
-        if (saved?.mode === "toggle" && saved.key === identity.key && saved.label === identity.label && saved.on === on) return;
+    const capture = (): void => {
+      if (token !== toggleRecordToken || applyingReasoning || isEngineDormant() || !state.rememberReasoning) return;
+      const sameRoute = route === `${location.origin}${location.pathname}`;
+      if (!sameRoute && (!chatGpt || !control.isConnected)) return;
+      const current = control.isConnected ? control : findRememberedControl(identity);
+      const on = current && controlOnState(current);
+      if (on === null || (chatGpt && on === before)) return;
+      const saved = readReasoningRecord(undefined, "toggle");
+      if (saved?.key !== identity.key || saved?.label !== identity.label || saved?.on !== on) {
         writeReasoningRecord({ ...identity, on, ts: Date.now() });
         renderReasoningStatus();
-      }, delay));
+      }
+      if (chatGpt) cancelToggleRecord();
+    };
+    if (chatGpt) queueMicrotask(capture);
+    for (const delay of [0, 120, 320, 700, 1200]) {
+      toggleRecordTimers.push(window.setTimeout(capture, delay));
     }
   }
 
@@ -1008,21 +1263,26 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (isInsideNavigationChrome(target)) return false;
     const row = choiceRowForTarget(target);
     if (!row) return false;
-    const trigger = reasoningMenuTrigger;
-    if (!trigger || !trigger.isConnected) return false;
-    if (Date.now() - reasoningMenuTriggerAt > 20000) return false;
+    if (row.matches(":disabled, [aria-disabled='true']") ||
+      interactiveTarget(row).matches(":disabled, [aria-disabled='true']")) return false;
+    const chatGpt = isChatGptHost();
+    const recent = reasoningMenuTrigger?.isConnected && Date.now() - reasoningMenuTriggerAt <= 20000
+      ? reasoningMenuTrigger : null;
+    const trigger = chatGpt ? chatGptChoiceTrigger(row, recent) : recent;
+    if (!trigger) return false;
     if (row === trigger || row.contains(trigger)) return false;
     const optionText = rowLabel(row);
     if (!optionText) return false;
     const menu = row.closest(REASONING_MENU_SELECTOR);
-    const path = choicePathForRow(row);
+    const root = chatGpt ? ownedChatGptMenu(trigger) : null;
+    if (chatGpt && !root) return false;
+    const path = choicePathForRow(row, root ?? undefined);
+    if (!path) return false;
     const explicitChoice = row.matches(CHOICE_RADIO_SELECTOR);
-    // Top-level action rows have no selection marker and must not be recorded.
-    if (!explicitChoice && !(path.length && menuHasSelectionState(menu))) {
+    if (!chatGpt && !explicitChoice && !(path.length && menuHasSelectionState(menu))) {
       return false;
     }
-    cancelToggleRecord();
-    const triggerLabel = reasoningMenuTriggerLabel;
+    const triggerLabel = trigger === recent ? reasoningMenuTriggerLabel : controlLabel(trigger);
     const hint = rowHint(row);
     const ts = Date.now();
     const record: ReasoningRecord = {
@@ -1034,20 +1294,55 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       hint,
       ts,
     };
-    window.setTimeout(() => {
-      if (applyingReasoning) return;
-      writeReasoningRecord(record);
-      renderReasoningStatus();
-      captureChoiceResult(trigger, record);
-    }, 0);
+    clearReasoningRestoreTimer();
+    if (chatGpt) {
+      recordChatGptChoice(trigger, row, record);
+      return true;
+    }
+    writeReasoningRecord(record);
+    renderReasoningStatus();
+    captureChoiceResult(trigger, record);
     return true;
+  }
+
+  function chatGptChoiceTrigger(row: HTMLElement, recent: HTMLElement | null): HTMLElement | null {
+    const belongsToTrigger = (control: HTMLElement): boolean => {
+      const menu = ownedChatGptMenu(control);
+      return menu !== null && choicePathForRow(row, menu) !== null;
+    };
+    if (recent && belongsToTrigger(recent)) return recent;
+    const composer = document.querySelector(CHATGPT_COMPOSER_SELECTOR);
+    if (!composer) return null;
+    return Array.from(composer.querySelectorAll<HTMLElement>(REASONING_CONTROL_SELECTOR))
+      .find((control) => isChatGptRestoreControl(control, "choice") && belongsToTrigger(control)) ?? null;
+  }
+
+  function handleRestoreInteraction(event: Event): void {
+    if ((!reasoningRestoreObserver && !applyingReasoning) || !event.isTrusted) return;
+    if (isEngineDormant() || !state.rememberReasoning) return;
+    if (isInsideTurboUI(event.target)) return;
+    const root = restoringChatGptRoot;
+    const target = event.target;
+    const menu = root && ownedChatGptMenu(root);
+    const submenu = restoringChatGptTrigger && ownedChatGptMenu(restoringChatGptTrigger);
+    const keepOpen = target instanceof Node && (root?.contains(target) || menu?.contains(target) || submenu?.contains(target));
+    if (root && keepOpen) {
+      chatGptMenuFocusGuard?.abort();
+      reasoningMenuTrigger = root;
+      reasoningMenuTriggerAt = Date.now();
+      reasoningMenuTriggerLabel = controlLabel(root);
+    }
+    if (root && !keepOpen) closeChatGptMenu(root);
+    stopReasoningRestore();
   }
 
   function handleReasoningClick(event: MouseEvent): void {
     if (isEngineDormant()) return;
-    if (!state.rememberReasoning || applyingReasoning) return;
+    if (!state.rememberReasoning) return;
     const target = event.target;
     if (!(target instanceof Element) || isInsideTurboUI(target)) return;
+    if (applyingReasoning && !event.isTrusted) return;
+    handleRestoreInteraction(event);
     if (isInsideNavigationChrome(target)) return;
     if (isYuanbaoHost()) {
       if (isToolControlElement(target) || toolScope.isInside(target)) return;
@@ -1066,16 +1361,30 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     const startedAt = Date.now();
     const labelBefore = controlLabel(control);
     if (!labelBefore) return;
-    const keywordMatch = REASONING_CONTROL_PATTERN.test(labelBefore);
+    const keywordMatch = isReasoningControl(control);
+    if (isChatGptHost()) {
+      if (!control.closest(CHATGPT_COMPOSER_SELECTOR) || !keywordMatch) return;
+      if (explicitToggleState(control) !== null) {
+        stopReasoningRestore();
+        reasoningMenuTrigger = null;
+        observeToggleResult(control);
+        return;
+      }
+      if (!hasPopupSemantics(control)) return;
+      stopReasoningRestore();
+      reasoningMenuTrigger = control;
+      reasoningMenuTriggerAt = startedAt;
+      reasoningMenuTriggerLabel = labelBefore;
+      return;
+    }
     // 不靠关键词也得是下拉/弹层触发器，否则“发送→停止”这类文案变化会被当成强度选择
     if (!keywordMatch && !isDropdownTrigger(control)) return;
     reasoningMenuTrigger = control;
-    reasoningMenuTriggerAt = Date.now();
+    reasoningMenuTriggerAt = startedAt;
     reasoningMenuTriggerLabel = labelBefore;
 
-    if (keywordMatch) {
-      clearReasoningRestoreTimer();
-      reasoningRestoreDone = true;
+    clearReasoningRestoreTimer();
+    if (keywordMatch && (explicitToggleState(control) !== null || !isDropdownTrigger(control))) {
       observeToggleResult(control);
     }
 
@@ -1139,20 +1448,21 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       );
       return;
     }
-    const saved = readReasoningRecord();
-    if (!saved || !saved.mode) {
+    const saved = readReasoningRecords();
+    if (!saved.length) {
       reasoningStatusNode.textContent =
         "推理记忆：未记录（在页面里点一次强度/模型选项即可）";
       return;
     }
-    const pathText =
-      saved.mode === "choice" && Array.isArray(saved.path) && saved.path.length
-        ? `${saved.path.join(" / ")} / `
-        : "";
-    const shown =
-      saved.mode === "choice"
-        ? `${saved.controlLabel || "控件"} → ${pathText}${saved.option}`
-        : `${saved.label}（${saved.on ? "开" : "关"}）`;
+    const shown = saved.map((record) => {
+      const pathText =
+        record.mode === "choice" && Array.isArray(record.path) && record.path.length
+          ? `${record.path.join(" / ")} / `
+          : "";
+      return record.mode === "choice"
+        ? `${record.controlLabel || "控件"} → ${pathText}${record.option}`
+        : `${record.label}（${record.on ? "开" : "关"}）`;
+    }).join("；");
     reasoningStatusNode.textContent = `推理记忆：${shown} `;
     reasoningStatusNode.appendChild(
       el(
@@ -1160,7 +1470,10 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
         {
           type: "button",
           onclick: () => {
+            clearReasoningRestoreTimer();
             cancelToggleRecord();
+            cancelChatGptChoiceRecord?.();
+            reasoningMenuTrigger = null;
             clearReasoningRecord();
             renderReasoningStatus();
           },
@@ -1171,10 +1484,18 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   }
 
   function findRememberedControl(saved: ReasoningRecord): HTMLElement | null {
+    const chatGpt = isChatGptHost();
+    const searchRoot = chatGpt
+      ? document.querySelector(CHATGPT_COMPOSER_SELECTOR)
+      : document;
+    if (!searchRoot) return null;
     const visible = Array.from(
-      document.querySelectorAll<HTMLElement>(REASONING_CONTROL_SELECTOR),
+      searchRoot.querySelectorAll<HTMLElement>(REASONING_CONTROL_SELECTOR),
     ).filter(
       (node) =>
+        (!chatGpt || isChatGptRestoreControl(node, saved.mode)) &&
+        (saved.mode === "toggle" ? controlOnState(node) !== null : isDropdownTrigger(node)) &&
+        !node.closest(REASONING_MENU_SELECTOR) &&
         !isInsideTurboUI(node) &&
         !isNavigationControl(node) &&
         !toolScope.isInside(node) &&
@@ -1205,10 +1526,21 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       if (byLabelPrefix) return byLabelPrefix;
     }
     // 文案会随选择变化，最后退一步找最像推理/模型选择的控件
-    return visible.find((node) => REASONING_CONTROL_PATTERN.test(controlLabel(node))) || null;
+    if (chatGpt) {
+      const recognizable = [saved.key, saved.controlLabel].some((label) => label && REASONING_CONTROL_PATTERN.test(label));
+      return recognizable && visible.length === 1 ? visible[0] : null;
+    }
+    return visible.find(isReasoningControl) || null;
+  }
+
+  function isChatGptRestoreControl(control: HTMLElement, mode: ReasoningRecord["mode"]): boolean {
+    if (!isReasoningControl(control) || control.matches(":disabled, [aria-disabled='true']")) return false;
+    const toggle = explicitToggleState(control) !== null;
+    return mode === "toggle" ? toggle : !toggle && hasPopupSemantics(control);
   }
 
   function isYuanbaoHost(): boolean {
+    if (isChatGptHost()) return false;
     if (
       hostnameMatches(location.hostname.toLowerCase(), [
         "yuanbao.tencent.com",
@@ -1219,6 +1551,13 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     return Array.from(
       document.querySelectorAll<HTMLElement>(YUANBAO_MODEL_TRIGGER_SELECTOR),
     ).some((node) => !isInsideTurboUI(node));
+  }
+
+  function isChatGptHost(): boolean {
+    return hostnameMatches(location.hostname.toLowerCase(), [
+      "chatgpt.com",
+      "chat.openai.com",
+    ]);
   }
 
   function cleanSelectionText(raw: string): string {
@@ -1654,7 +1993,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   function migrateYuanbaoReasoningRecord(
     trigger: HTMLElement | null,
   ): YuanbaoSelectionRecord | null {
-    const legacy = readReasoningRecord();
+    const legacy = readReasoningRecord(undefined, "choice");
     const option = cleanSelectionText(legacy?.option || legacy?.label || "");
     if (!option) return null;
     const mode = yuanbaoModeValue(trigger);
@@ -1676,33 +2015,20 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     const stored = readYuanbaoSelectionRecord();
     const saved = stored ?? migrateYuanbaoReasoningRecord(trigger);
     if (!saved) {
-      reasoningRestoreDone = true;
-      releaseReasoningRestore();
+      finishScheduledRestore();
       return;
     }
     if (yuanbaoSelectionApplied(saved, trigger)) {
-      reasoningRestoreDone = true;
-      releaseReasoningRestore();
+      finishScheduledRestore();
       return;
     }
     if (applyingReasoning) return;
     setReasoningPending(true);
-    if (!trigger) {
-      yuanbaoMissingTriggerAttempts += 1;
-      if (yuanbaoMissingTriggerAttempts >= 20) {
-        reasoningRestoreDone = true;
-        yuanbaoActionStatus = "未找到模型菜单，已停止恢复";
-        releaseReasoningRestore();
-        renderReasoningStatus();
-      }
-      return;
-    }
-    yuanbaoMissingTriggerAttempts = 0;
+    if (!trigger) return;
     if (!restoreCoordinator.tryAcquire("reasoning")) return;
     if (yuanbaoModelConflicts(saved.model || "", saved.mode || "")) {
       yuanbaoActionStatus = "模型与模式组合不兼容，已停止恢复";
-      reasoningRestoreDone = true;
-      releaseReasoningRestore();
+      finishScheduledRestore();
       renderReasoningStatus();
       return;
     }
@@ -1715,8 +2041,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       if (settled) return;
       settled = true;
       applyingReasoning = false;
-      reasoningRestoreDone = true;
-      releaseReasoningRestore();
+      finishScheduledRestore();
       yuanbaoActionStatus = ok ? "已恢复模型与模式" : "未能恢复模型与模式";
       if (ok) {
         yuanbaoAppliedKey = yuanbaoSelectionKey(saved);
@@ -1906,28 +2231,26 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     return true;
   }
 
-  function applyReasoningMemory(): void {
-    syncConversationScope();
-    if (isEngineDormant()) {
-      reasoningRestoreDone = true;
-      releaseReasoningRestore();
-      return;
-    }
-    if (isYuanbaoHost() || readYuanbaoSelectionRecord()) {
-      restoreYuanbaoSelection();
-      return;
-    }
-    const saved = readReasoningRecord();
-    if (!saved || !saved.mode) {
-      reasoningRestoreDone = true;
+  function applyReasoningRecord(
+    saved: ReasoningRecord,
+    done: (found: boolean) => void,
+  ): void {
+    if (saved.mode === "toggle" && typeof saved.on !== "boolean") {
+      done(true);
       return;
     }
     const control = findRememberedControl(saved);
-    if (!control) return; // 页还没渲染好，下次再试
-    if (applyingReasoning) return; // 上一次还原还在进行中
-
+    if (!control) {
+      done(false);
+      return;
+    }
+    if (applyingReasoning) {
+      done(false);
+      return;
+    }
     const stableKey = controlKey(control);
-    if (saved.mode === "choice" && stableKey && saved.key !== stableKey) {
+    const chatGpt = isChatGptHost();
+    if (!chatGpt && saved.mode === "choice" && stableKey && saved.key !== stableKey) {
       saved.key = stableKey;
       writeReasoningRecord(saved);
     }
@@ -1942,7 +2265,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
 
     if (saved.mode === "choice" && saved.option) {
       if (choiceLooksApplied(saved, control)) {
-        reasoningRestoreDone = true;
+        done(true);
         return;
       }
       const attemptKey = choiceAttemptKey(control, saved);
@@ -1950,63 +2273,232 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       if (attempts >= 2) {
         // A record that cannot be applied twice will not start working on the
         // next poll; keep the menu closed instead of flashing it forever.
-        reasoningRestoreDone = true;
+        done(true);
         return;
       }
       choiceRestoreAttempts.set(attemptKey, attempts + 1);
+      if (chatGpt) {
+        restoreChatGptChoice(saved, control, () => done(true));
+        return;
+      }
       const token = beginRestore();
       // Retry only transient failures; an unavailable saved option cannot appear later.
       const restore = Array.isArray(saved.path) ? restorePathChoice : restoreChoice;
       restore(saved, control, (ok: boolean, conclusive: boolean): void => {
         // Retrying a record whose target row is missing only makes the menu flash open forever.
-        reasoningRestoreDone = ok || conclusive === true;
-        if (attempts + 1 >= 2) reasoningRestoreDone = true;
-        if (reasoningRestoreDone) {
-          restoreCoordinator.release("reasoning");
-        }
+        done(ok || conclusive === true || attempts + 1 >= 2);
+        if (ok || conclusive === true || attempts + 1 >= 2) restoreCoordinator.release("reasoning");
       }, token);
       return;
     }
 
-    reasoningRestoreDone = true;
-    if (saved.mode !== "toggle") return;
+    if (saved.mode !== "toggle") {
+      done(true);
+      return;
+    }
     const now = controlOnState(control);
-    if (now === null || now === (saved.on === true)) return;
+    if (now === null || now === (saved.on === true)) {
+      done(true);
+      return;
+    }
     const desired = saved.on === true;
     const attemptKey = toggleAttemptKey(control, desired);
-    if (correctedToggleAttempts.has(attemptKey)) return;
-    correctedToggleAttempts.add(attemptKey);
+    if (!takeToggleRestoreAttempt(control, attemptKey)) {
+      done(true);
+      return;
+    }
     const token = beginRestore();
     applyingReasoning = true;
     if (!clickControlOnce(control)) {
       applyingReasoning = false;
+      done(true);
       return;
     }
-    settleToggleCorrection(control, desired, token);
+    if (chatGpt) {
+      settleChatGptToggle(control, saved, done);
+      return;
+    }
+    settleToggleCorrection(control, desired, token, () => done(true));
+  }
+
+  function takeToggleRestoreAttempt(control: HTMLElement, key: string): boolean {
+    if (isChatGptHost()) {
+      const attempts = chatGptToggleAttempts.get(key) ?? [];
+      if (attempts.includes(control) || attempts.length >= 2) return false;
+      chatGptToggleAttempts.set(key, [...attempts, control]);
+      return true;
+    }
+    if (correctedToggleAttempts.has(key)) return false;
+    correctedToggleAttempts.add(key);
+    return true;
+  }
+
+  function applyReasoningMemory(): void {
+    if (reasoningRestoreRunning) {
+      reasoningRestoreRetryPending = true;
+      return;
+    }
+    syncConversationScope();
+    if (isEngineDormant() || !state.rememberReasoning) {
+      clearReasoningRestoreTimer();
+      return;
+    }
+    if (isYuanbaoHost() || readYuanbaoSelectionRecord()) {
+      restoreYuanbaoSelection();
+      return;
+    }
+    const records = readReasoningRecords();
+    if (!records.length) {
+      finishScheduledRestore();
+      return;
+    }
+    reasoningRestoreRunning = true;
+    reasoningRestoreRetryPending = false;
+    let index = 0;
+    let allFound = true;
+    const applyNext = (): void => {
+      if (index >= records.length) {
+        reasoningRestoreRunning = false;
+        if (allFound) finishScheduledRestore();
+        else if (reasoningRestoreRetryPending) queueReasoningRestore();
+        return;
+      }
+      const saved = records[index++];
+      applyReasoningRecord(saved, (found) => {
+        allFound &&= found;
+        applyNext();
+      });
+    };
+    applyNext();
+  }
+
+  function containsSelector(node: Node, selector: string): boolean {
+    if (!(node instanceof Element)) return false;
+    return node.matches(selector) || node.querySelector(selector) !== null;
+  }
+
+  function queueReasoningRestore(): void {
+    if (reasoningRestoreDone || reasoningRestoreFrame) return;
+    if (reasoningRestoreRunning || applyingReasoning) {
+      reasoningRestoreRetryPending = true;
+      if (!chatGptToggleCheck) return;
+    }
+    reasoningRestoreFrame = window.requestAnimationFrame(() => {
+      reasoningRestoreFrame = 0;
+      if (`${location.origin}${location.pathname}` !== conversationKey) {
+        clearReasoningRestoreTimer();
+        return;
+      }
+      if (chatGptToggleCheck) chatGptToggleCheck();
+      else applyReasoningMemory();
+    });
+  }
+
+  function controlsChanged(record: MutationRecord): boolean {
+    const target = record.target instanceof Element ? record.target : record.target.parentElement;
+    if (target?.closest(REASONING_CONTROL_SELECTOR)) return true;
+    return Array.from(record.addedNodes).some((node) => containsSelector(node, REASONING_CONTROL_SELECTOR)) ||
+      Array.from(record.removedNodes).some((node) => containsSelector(node, REASONING_CONTROL_SELECTOR));
+  }
+
+  function observeChatGptComposer(): void {
+    const composer = document.querySelector(CHATGPT_COMPOSER_SELECTOR);
+    reasoningRestoreObserver?.disconnect();
+    const observer = new MutationObserver((records) => {
+      if (!composer?.isConnected) {
+        const found = records.some((record) => record.type === "attributes" ||
+          Array.from(record.addedNodes).some((node) => containsSelector(node, CHATGPT_COMPOSER_SELECTOR)));
+        if (found || composer) observeChatGptComposer();
+        return;
+      }
+      if (records.some((record) => composer.contains(record.target) && controlsChanged(record))) {
+        queueReasoningRestore();
+      }
+    });
+    reasoningRestoreObserver = observer;
+    if (!composer) {
+      observer.observe(document.documentElement, {
+        childList: true, subtree: true, attributes: true, attributeFilter: ["data-chatgpt-composer"],
+      });
+      return;
+    }
+    observer.observe(composer, {
+      childList: true, characterData: true, subtree: true, attributes: true,
+      attributeFilter: ["aria-pressed", "aria-checked", "aria-selected", "aria-haspopup", "aria-expanded", "aria-label", "aria-disabled", "data-testid", "data-state", "disabled", "hidden"],
+    });
+    for (let parent = composer.parentElement; parent; parent = parent.parentElement) {
+      observer.observe(parent, { childList: true });
+    }
+    queueReasoningRestore();
+  }
+
+  function observeReasoningRestore(): void {
+    if (isChatGptHost()) {
+      observeChatGptComposer();
+      return;
+    }
+    if (!document.body) return;
+    const selector = isYuanbaoHost() ? YUANBAO_MODEL_TRIGGER_SELECTOR : REASONING_CONTROL_SELECTOR;
+    reasoningRestoreObserver = new MutationObserver((records) => {
+      if (records.some((record) => {
+        if (record.type === "attributes") {
+          const target = record.target instanceof Element ? record.target : null;
+          return Boolean(target?.matches(selector) || target?.closest(selector));
+        }
+        return Array.from(record.addedNodes).some((node) => containsSelector(node, selector));
+      })) {
+        queueReasoningRestore();
+      }
+    });
+    reasoningRestoreObserver.observe(document.body, {
+      childList: true, subtree: true, attributes: true,
+      attributeFilter: ["aria-pressed", "aria-checked", "aria-selected", "aria-expanded", "aria-haspopup", "aria-label", "data-state", "data-testid", "disabled", "hidden"],
+    });
+  }
+
+  function finishScheduledRestore(): void {
+    reasoningRestoreDone = true;
+    reasoningRestoreObserver?.disconnect();
+    reasoningRestoreObserver = null;
+    if (reasoningRestoreFrame) window.cancelAnimationFrame(reasoningRestoreFrame);
+    reasoningRestoreFrame = 0;
+    if (reasoningRestoreDeadline) window.clearTimeout(reasoningRestoreDeadline);
+    reasoningRestoreDeadline = 0;
+    releaseReasoningRestore();
   }
 
   function clearReasoningRestoreTimer(): void {
-    window.clearInterval(reasoningRestoreTimer);
-    reasoningRestoreTimer = 0;
+    if (restoringChatGptRoot) closeChatGptMenu(restoringChatGptRoot);
+    stopReasoningRestore();
+    if (state.rememberReasoning && !isEngineDormant()) return;
+    cancelToggleRecord();
+    cancelChatGptChoiceRecord?.();
+    reasoningMenuTrigger = null;
+  }
+
+  function stopReasoningRestore(): void {
+    finishScheduledRestore();
+    stopWatchingChatGptMenu();
+    stopChatGptMenuFocusGuard();
+    chatGptToggleCheck = null;
+    reasoningRestoreRunning = false;
+    reasoningRestoreRetryPending = false;
     window.clearTimeout(reasoningSettleTimer);
     reasoningSettleTimer = 0;
     for (const timer of popupCloseTimers.splice(0)) window.clearTimeout(timer);
     cancelYuanbaoRecordTimers();
     restoreToken += 1;
     applyingReasoning = false;
-    yuanbaoMissingTriggerAttempts = 0;
-    if (reasoningRestorePending) releaseReasoningRestore();
   }
 
   function scheduleReasoningRestore(): void {
     clearReasoningRestoreTimer();
     syncConversationScope();
     reasoningRestoreDone = false;
-    reasoningRestoreAttempts = 0;
     if (isEngineDormant()) return;
     if (!state.rememberReasoning) return;
     const yuanbaoRecord = readYuanbaoSelectionRecord();
-    if (!yuanbaoRecord && !readReasoningRecord()) return;
+    if (!yuanbaoRecord && !readReasoningRecords().length) return;
     // The panel change that applies a saved model can also push a history
     // entry, and the history patch asks for another restore. Starting a fresh
     // cycle for a record this page already applied only reopens the picker.
@@ -2019,22 +2511,25 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       releaseReasoningRestore();
       return;
     }
-    if (isYuanbaoHost() || yuanbaoRecord) setReasoningPending(true);
-    reasoningRestoreTimer = window.setInterval(() => {
-      reasoningRestoreAttempts += 1;
-      // A restore that already settled must not be repeated by a tick that
-      // was queued before it finished, or the picker reopens unclosed.
-      if (!reasoningRestoreDone) applyReasoningMemory();
-      if (reasoningRestoreDone || reasoningRestoreAttempts >= 120) {
-        clearReasoningRestoreTimer();
+    const yuanbao = isYuanbaoHost() || yuanbaoRecord !== null;
+    if (yuanbao) setReasoningPending(true);
+    reasoningRestoreDeadline = window.setTimeout(() => {
+      if (yuanbao && restoreCoordinator.isPending("reasoning")) {
+        yuanbaoActionStatus = yuanbaoTrigger() ? "未能恢复模型与模式" : "未找到模型菜单，已停止恢复";
+        renderReasoningStatus();
       }
-    }, 500);
+      clearReasoningRestoreTimer();
+    }, REASONING_RESTORE_TIMEOUT_MS);
+    observeReasoningRestore();
+    if (isChatGptHost()) queueReasoningRestore();
+    else applyReasoningMemory();
   }
   function attachStatusNode(node: HTMLElement | null): void {
     reasoningStatusNode = node;
   }
 
   return {
+    handleRestoreInteraction,
     handleReasoningClick,
     handleDehydratedClick,
     renderReasoningStatus,
