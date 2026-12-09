@@ -90,6 +90,12 @@ function press(node: Element): MouseEvent {
   return event;
 }
 
+function clickLikeUser(node: Element): void {
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+    node.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+  }
+}
+
 function hover(node: Element): void {
   node.dispatchEvent(
     new MouseEvent("mousemove", { bubbles: true, cancelable: true }),
@@ -416,6 +422,41 @@ function makeChatGptToggle(composer: HTMLElement, on: boolean): HTMLButtonElemen
 }
 
 describe("reasoning toggle restore", () => {
+  it("records a ChatGPT toggle after the native pointer event sequence", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/" });
+    const nativeComposer = el("div", { className: "relative w-full flex-col" });
+    const inputColumn = el("div", {});
+    const input = el("div", {
+      id: "prompt-textarea",
+      contenteditable: "true",
+      role: "textbox",
+    });
+    const controlRail = el("div", {});
+    const toggle = el("button", { "aria-pressed": "true" }, ["思考"]);
+    toggle.addEventListener("click", () => toggle.setAttribute("aria-pressed", "false"));
+    inputColumn.append(input);
+    controlRail.append(toggle);
+    nativeComposer.append(inputColumn, controlRail);
+    document.body.append(nativeComposer);
+
+    const reasoning = createReasoning();
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    window.addEventListener("pointerdown", reasoning.handleRestoreInteraction, true);
+    try {
+      clickLikeUser(toggle);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readReasoningRecord(undefined, "toggle")).toMatchObject({
+        mode: "toggle",
+        label: "思考",
+        on: false,
+      });
+    } finally {
+      window.removeEventListener("click", reasoning.handleReasoningClick, true);
+      window.removeEventListener("pointerdown", reasoning.handleRestoreInteraction, true);
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
   it("records and restores ChatGPT reasoning controls inside a native composer form", async () => {
     jsdom.reconfigure({ url: "https://chatgpt.com/c/first" });
     const form = el("form", { "data-testid": "composer-form" });

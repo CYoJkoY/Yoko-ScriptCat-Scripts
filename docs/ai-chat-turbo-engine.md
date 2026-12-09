@@ -2,7 +2,7 @@
 
 面向长对话与重度使用的跨平台 AI 聊天增强用户脚本。在受支持的 AI 对话页面上叠加一层轻量增强，解决四类实际痛点：长会话渲染变卡、超长代码块挤占阅读空间、大段文本撑爆输入框、上下文难以迁移到新会话。
 
-当前版本：**0.23.26**
+当前版本：**0.23.27**
 许可证：**MIT**
 运行方式：单文件用户脚本，无外部依赖，无网络请求，不申请任何 GM 权限。
 
@@ -352,7 +352,7 @@ ChatGPT 的侧边栏按钮与导航行不属于推理控件。引擎会跳过导
 控件文案优先读可见的 `innerText`。Gemini 触发器的 `aria-label` 是一整句 `Open mode picker, currently Flash High`，不能当作选项值；可见文案才是实际值。选项行优先取行内可见的 `.label` 与 `.sublabel`，因此即使中文菜单把标题和说明挤进同一行 `innerText`（如 `中 深度适中`），仍会分别记录 `中` 和 `深度适中`；没有这两个结构类时，才退回首行与第二行文案。
 
 1. **录制**：两种途径写同一种记录。
-   - 开关状态：点击思考开关后，在 0 / 120 / 320 / 700 / 1200ms 读取状态，覆盖站点异步更新；按钮被重建时按保存的身份重新定位。读取 `aria-pressed`、`aria-checked` 与 `aria-selected` 的明确开 / 关值，弹层的 `open / closed` 不作为开关值。ChatGPT 只在观察到与点击前不同的状态后才记录，`data-state="closed"` 之类的弹层状态不会被写成"关"。再次点击、关闭功能或离开当前会话后，旧的采样不再覆盖新选择；用户点击时停止待执行的自动还原。
+   - 开关状态：点击思考开关后，在 0 / 120 / 320 / 700 / 1200ms 读取状态，覆盖站点异步更新；按钮被重建时按保存的身份重新定位。读取 `aria-pressed`、`aria-checked` 与 `aria-selected` 的明确开 / 关值，弹层的 `open / closed` 不作为开关值。ChatGPT 只在观察到与点击前不同的状态后才记录，`data-state="closed"` 之类的弹层状态不会被写成"关"。再次点击、关闭功能或离开当前会话后，旧的采样不再覆盖新选择；用户点击时停止待执行的自动还原。ChatGPT 的输入区即使没有 `form`、`data-chatgpt-composer` 或 composer 类名，也会从提示框向上寻找同时包含思考控件的最近容器，因此覆盖新版匿名布局的完整 pointerdown → mousedown → pointerup → mouseup → click 事件顺序。
    - 文案变化：点击带弹层语义的控件后，在 400 / 900 / 1600 / 2600ms 读控件文案，变了就把新文案记为 `option`。弹层语义包括 `aria-expanded` / `aria-haspopup`，以及 Angular Material / CDK 系的 `gemmenutrigger` / `cdkoverlayorigin` / `data-state` / `.mat-mdc-menu-trigger`（Gemini 的模型选择器就只有后者）。
    - 选项配对：点击控件后 20 秒内点中选项行，把该行标题、说明以及由可见 `aria-controls` 父行组成的 `path` 与刚才的控件配对。选中态既认 `aria-checked` / `aria-selected` / `data-state` / `role=menuitemradio`，也认 `.selected` / `.checked`、本地化的"已选中"标签和勾选图标；带 `aria-haspopup` 的父行不会被当成选项。带关键词的开关控件（`深度思考` 等）另走 `toggle` 记录。ChatGPT 的选项行在写入前还要确认选中态或触发器文案真的变了：只把菜单关掉、没有选中任何项时不会覆盖原记录；菜单由用户自己打开时，按 `aria-controls` 找到所属触发器，不依赖最近一次点击。
 2. **还原**：页面加载与 SPA 路由变化后，通过 `MutationObserver` 监听控件出现，而不是按固定间隔反复扫描页面；ChatGPT 只观察输入框区域。观察到目标控件或 SPA 路由变化后，在下一帧合并执行，并按 `key` → 旧文案（可前缀匹配）→ 最像推理/模型选择的控件依次定位。一次还原最长为 10 秒：
@@ -529,6 +529,13 @@ ChatGPT 的侧边栏按钮与导航行不属于推理控件。引擎会跳过导
 ---
 
 ## 版本记录
+
+### 0.23.27
+
+**修复 ChatGPT 新版输入区点击思考后不保存记忆。**
+
+- ChatGPT 输入区不再要求 `form`、`data-chatgpt-composer` 或 composer 类名；从提示框向上定位同时包含思考控件的最近公共容器，覆盖当前匿名布局。
+- 新增真实指针事件顺序回归测试，确认思考按钮在 pointerdown 到 click 的完整用户操作后写入开关状态，同时不影响既有异步提交与恢复测试。
 
 ### 0.23.26
 

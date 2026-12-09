@@ -1567,11 +1567,9 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     );
     if (!input) return null;
 
-    const composerSelector =
-      'form, [data-testid*="composer" i], [class*="composer" i], [class*="input-area" i]';
     const ancestors: HTMLElement[] = [];
     for (let node = input.parentElement, depth = 0; node && depth < 8; node = node.parentElement, depth += 1) {
-      if (node.matches(composerSelector)) ancestors.push(node);
+      ancestors.push(node);
     }
     const withReasoningControl = ancestors.find((node) =>
       Array.from(node.querySelectorAll<HTMLElement>(REASONING_CONTROL_SELECTOR)).some(
@@ -1581,7 +1579,11 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
           !isInsideTurboUI(control),
       ),
     );
-    return withReasoningControl ?? ancestors[0] ?? input.parentElement;
+    return withReasoningControl ?? ancestors.find((node) =>
+      node.matches(
+        'form, [data-testid*="composer" i], [class*="composer" i], [class*="input-area" i]',
+      ),
+    ) ?? input.parentElement;
   }
 
   function containsChatGptComposerCandidate(node: Node): boolean {
