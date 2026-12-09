@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.26
+// @version      0.23.27
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -6126,17 +6126,20 @@ ${CODE_FENCE}
         '#prompt-textarea, textarea[name="prompt-textarea"], [contenteditable="true"][role="textbox"], textarea'
       );
       if (!input) return null;
-      const composerSelector = 'form, [data-testid*="composer" i], [class*="composer" i], [class*="input-area" i]';
       const ancestors = [];
       for (let node = input.parentElement, depth = 0; node && depth < 8; node = node.parentElement, depth += 1) {
-        if (node.matches(composerSelector)) ancestors.push(node);
+        ancestors.push(node);
       }
       const withReasoningControl = ancestors.find(
         (node) => Array.from(node.querySelectorAll(REASONING_CONTROL_SELECTOR)).some(
           (control) => isReasoningControl(control) && !control.closest(REASONING_MENU_SELECTOR) && !isInsideTurboUI3(control)
         )
       );
-      return withReasoningControl ?? ancestors[0] ?? input.parentElement;
+      return withReasoningControl ?? ancestors.find(
+        (node) => node.matches(
+          'form, [data-testid*="composer" i], [class*="composer" i], [class*="input-area" i]'
+        )
+      ) ?? input.parentElement;
     }
     function containsChatGptComposerCandidate(node) {
       return containsSelector(
@@ -13583,7 +13586,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.26";
+    const VERSION = "0.23.27";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
