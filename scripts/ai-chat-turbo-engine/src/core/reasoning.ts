@@ -4,6 +4,7 @@ import {
   REASONING_CONTROL_PATTERN,
   REASONING_CONTROL_SELECTOR,
   REASONING_MENU_SELECTOR,
+  NAVIGATION_CHROME_SELECTOR,
   YUANBAO_MODE_LABEL_SELECTOR,
   YUANBAO_MODEL_MENU_SELECTOR,
   YUANBAO_MODEL_ROW_SELECTOR,
@@ -118,6 +119,32 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   function isInsideTurboUI(node: unknown): boolean {
     if (!(node instanceof Element)) return false;
     return Boolean(node.closest("[id^='ai-turbo-'], .ai-turbo-code-bar"));
+  }
+
+  function isInsideNavigationChrome(node: unknown): boolean {
+    if (!(node instanceof Element)) return false;
+    return Boolean(node.closest(NAVIGATION_CHROME_SELECTOR));
+  }
+
+  function isNavigationControl(control: HTMLElement): boolean {
+    if (isInsideNavigationChrome(control)) return true;
+    const label = [
+      controlLabel(control),
+      control.getAttribute("aria-label") || "",
+      control.getAttribute("title") || "",
+      control.getAttribute("data-testid") || "",
+      control.id,
+    ].join(" ");
+    if (/sidebar|side navigation|navigation|侧边栏|导航栏|导航菜单/i.test(label)) {
+      return true;
+    }
+    const controlledIds = String(control.getAttribute("aria-controls") || "")
+      .split(/\s+/)
+      .filter(Boolean);
+    return controlledIds.some((id) => {
+      const controlled = document.getElementById(id);
+      return controlled ? isInsideNavigationChrome(controlled) : false;
+    });
   }
 
   function controlLabel(control: HTMLElement): string {
@@ -340,7 +367,10 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
 
   function hasVisibleMenu(): boolean {
     return Array.from(document.querySelectorAll(REASONING_MENU_SELECTOR)).some(
-      (node) => !isInsideTurboUI(node) && nodeVisible(node),
+      (node) =>
+        !isInsideTurboUI(node) &&
+        !isInsideNavigationChrome(node) &&
+        nodeVisible(node),
     );
   }
 
@@ -579,7 +609,13 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     const menus = Array.from(
       document.querySelectorAll<HTMLElement>(REASONING_MENU_SELECTOR),
     ).filter((node) => {
-      if (isInsideTurboUI(node) || toolScope.isInside(node)) return false;
+      if (
+        isInsideTurboUI(node) ||
+        isInsideNavigationChrome(node) ||
+        toolScope.isInside(node)
+      ) {
+        return false;
+      }
       const rect = node.getBoundingClientRect();
       return rect.width >= 1 && rect.height >= 1;
     });
@@ -891,6 +927,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
         if (applyingReasoning || !control.isConnected) return;
         const labelNow = controlLabel(control);
         if (!labelNow || labelNow === labelBefore) return;
+        if (isNavigationControl(control)) return;
         const memory = loadReasoningMemory();
         const saved = readReasoningRecord(memory);
         if (saved && saved.mode === "choice") {
@@ -901,6 +938,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
         // A toggle that only changes its own text opens no menu. Recording it
         // as a choice makes the next restore click it forever.
         const root = popupRootFor(control);
+        if (root && isInsideNavigationChrome(root)) return;
         if (!hasVisibleMenu() && !(root && nodeVisible(root))) return;
         writeReasoningRecord({
           mode: "choice",
@@ -933,6 +971,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
 
   function pairOptionClick(target: Element): boolean {
     if (isToolControlElement(target) || toolScope.isInside(target)) return false;
+    if (isInsideNavigationChrome(target)) return false;
     const row = choiceRowForTarget(target);
     if (!row) return false;
     const trigger = reasoningMenuTrigger;
@@ -974,6 +1013,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (!state.rememberReasoning || applyingReasoning) return;
     const target = event.target;
     if (!(target instanceof Element) || isInsideTurboUI(target)) return;
+    if (isInsideNavigationChrome(target)) return;
     if (isYuanbaoHost()) {
       if (isToolControlElement(target) || toolScope.isInside(target)) return;
       if (handleYuanbaoSelectionClick(target)) return;
@@ -986,6 +1026,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (target.closest(REASONING_MENU_SELECTOR)) return;
     const control = target.closest(REASONING_CONTROL_SELECTOR);
     if (!(control instanceof HTMLElement)) return;
+    if (isNavigationControl(control)) return;
 
     const startedAt = Date.now();
     const labelBefore = controlLabel(control);
@@ -1103,6 +1144,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     ).filter(
       (node) =>
         !isInsideTurboUI(node) &&
+        !isNavigationControl(node) &&
         !toolScope.isInside(node) &&
         !isToolControlElement(node) &&
         nodeVisible(node),
