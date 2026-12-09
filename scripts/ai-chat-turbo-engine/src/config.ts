@@ -152,8 +152,8 @@ export const REASONING_CONTROL_SELECTOR = [
   "[aria-checked]",
   "[data-state]",
 ].join(", ");
-// ChatGPT keeps the reasoning controls inside the composer. The restore
-// watches this subtree instead of the whole document.
+// ChatGPT keeps the reasoning controls beside the prompt input. The custom
+// marker is preferred; the reasoning module also locates native form roots.
 export const CHATGPT_COMPOSER_SELECTOR = "[data-chatgpt-composer]";
 export const CHATGPT_REASONING_MENU_SELECTOR =
   "[role='menu'], [role='listbox'], [role='radiogroup']";
