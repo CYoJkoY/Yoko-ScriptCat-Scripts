@@ -154,6 +154,14 @@ export const REASONING_CONTROL_SELECTOR = [
 ].join(", ");
 export const REASONING_MENU_SELECTOR =
   "[role='menu'], [role='listbox'], [role='dialog'], [role='radiogroup'], [data-radix-popper-content-wrapper], [data-floating-ui-portal]";
+export const NAVIGATION_CHROME_SELECTOR = [
+  "nav",
+  "aside",
+  "[role='navigation']",
+  "#app-shell-sidebar",
+  "[data-testid*='sidebar' i]",
+  "[class*='sidebar' i]",
+].join(", ");
 // 弹层里可能被选中的项：只用于找回上次的选项，不依赖任何文案关键词
 export const CHOICE_OPTION_SELECTOR =
   "[aria-checked], [aria-selected], [role='menuitemradio'], [role='radio'], [role='option'], [role='menuitem'], button, a";

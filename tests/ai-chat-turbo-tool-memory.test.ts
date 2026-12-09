@@ -397,6 +397,85 @@ function createReasoning(
 }
 
 describe("reasoning toggle restore", () => {
+  it("does not record a navigation trigger as a reasoning choice", async () => {
+    const sidebar = el("aside", { id: "chatgpt-sidebar" }, ["Your chats"]);
+    const trigger = el("button", {
+      "aria-expanded": "false",
+      "aria-controls": "chatgpt-sidebar",
+    }, ["Open navigation"]);
+    trigger.addEventListener("click", () => {
+      trigger.textContent = "Close navigation";
+      trigger.setAttribute("aria-expanded", "true");
+    });
+    document.body.append(trigger, sidebar);
+    const reasoning = createReasoning();
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    trigger.click();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(readReasoningRecord()).toBeNull();
+    window.removeEventListener("click", reasoning.handleReasoningClick, true);
+    reasoning.clearReasoningRestoreTimer();
+  });
+
+  it("does not restore a legacy navigation trigger record", () => {
+    const sidebar = el("aside", { id: "chatgpt-sidebar" }, ["Your chats"]);
+    const trigger = el("button", {
+      "aria-expanded": "false",
+      "aria-controls": "chatgpt-sidebar",
+      "data-testid": "sidebar-toggle",
+    }, ["Open navigation"]);
+    const clicks = vi.fn();
+    trigger.addEventListener("click", clicks);
+    document.body.append(trigger, sidebar);
+    writeReasoningRecord({
+      mode: "choice",
+      key: "sidebar-toggle",
+      controlLabel: "Open navigation",
+      option: "Close navigation",
+    });
+    const reasoning = createReasoning();
+    reasoning.applyReasoningMemory();
+    expect(clicks).not.toHaveBeenCalled();
+    reasoning.clearReasoningRestoreTimer();
+  });
+
+  it("continues recording a thinking toggle when the sidebar is present", async () => {
+    document.body.append(el("aside", { className: "app-shell-left-panel" }));
+    const fixture = installReasoningToggle({ "aria-pressed": "true" });
+    const reasoning = createReasoning();
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    fixture.button.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readReasoningRecord()).toMatchObject({
+      mode: "toggle",
+      label: "深度思考",
+      on: true,
+    });
+    window.removeEventListener("click", reasoning.handleReasoningClick, true);
+    reasoning.clearReasoningRestoreTimer();
+  });
+
+  it("continues recording a selected reasoning level", async () => {
+    const trigger = el("button", { "aria-haspopup": "menu" }, ["Reasoning level"]);
+    const menu = el("div", { role: "menu" });
+    const option = el("button", { role: "menuitemradio", "aria-checked": "true" }, ["High"]);
+    Object.defineProperty(option, "innerText", { value: "High" });
+    menu.append(option);
+    trigger.addEventListener("click", () => document.body.append(menu));
+    document.body.append(trigger);
+    const reasoning = createReasoning();
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    trigger.click();
+    option.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readReasoningRecord()).toMatchObject({
+      mode: "choice",
+      option: "High",
+    });
+    window.removeEventListener("click", reasoning.handleReasoningClick, true);
+    reasoning.clearReasoningRestoreTimer();
+  });
+
   it("does not read popup open state as a toggle value", async () => {
     const fixture = installReasoningToggle({ "aria-expanded": "true", "data-state": "open" });
     const reasoning = createReasoning();
