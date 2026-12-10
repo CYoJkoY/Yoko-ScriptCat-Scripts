@@ -187,16 +187,16 @@ export const HUD_STYLES = `
     :host([data-hud-dock]) .docked-pill {
       display: flex;
       flex-direction: column;
-      justify-content: flex-start;
-      gap: 9px;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
       width: 44px;
       height: 86px;
-      padding-top: 9px;
-      border-radius: 14px 0 0 14px;
+      padding: 8px 0;
       transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
     }
-    :host([data-hud-dock="left"]) .docked-pill { border-radius: 14px 0 0 14px; }
-    :host([data-hud-dock="right"]) .docked-pill { border-radius: 0 14px 14px 0; }
+    :host([data-hud-dock="left"]) .docked-pill { border-radius: 0 14px 14px 0; border-left: 0; }
+    :host([data-hud-dock="right"]) .docked-pill { border-radius: 14px 0 0 14px; border-right: 0; }
     :host([data-hud-dock]) .turbo-gauge { width: 38px; height: 38px; }
     :host([data-hud-dock]) .pill-load-ring { width: 38px; height: 38px; }
     :host([data-hud-dock]) .turbo-count { font-size: 11px; letter-spacing: -0.2px; }
@@ -204,11 +204,10 @@ export const HUD_STYLES = `
     :host([data-hud-dock]) .docked-pill:hover { transform: none; }
     .dock-mark {
       display: none;
-      font: 600 8px/1 var(--hud-mono);
-      letter-spacing: 0.16em;
       color: var(--turbo-muted);
     }
-    :host([data-hud-dock]) .dock-mark { display: block; }
+    .dock-mark svg { display: block; }
+    :host([data-hud-dock]) .dock-mark { display: grid; place-items: center; }
 
     .modal-backdrop {
       position: absolute;
@@ -391,8 +390,22 @@ export const HUD_STYLES = `
     .stepper button:hover { background: var(--hud-hover); color: var(--hud-accent); }
     .stepper span { min-width: 34px; padding: 0 4px; text-align: center; font-size: 11px; font-family: var(--hud-mono); color: var(--hud-text); font-variant-numeric: tabular-nums; }
     .limit-control { display: inline-flex; align-items: center; gap: 6px; }
+    .number-control { display: inline-flex; flex: 0 0 auto; align-items: center; overflow: hidden; border: 1px solid var(--hud-border); border-radius: var(--hud-radius-sm); background: var(--hud-field-bg); transition: border-color 140ms ease, box-shadow 140ms ease; }
+    .number-control:hover { border-color: var(--hud-muted); }
+    .number-control:focus-within { border-color: var(--hud-accent); box-shadow: 0 0 0 3px var(--hud-accent-soft); }
+    .number-control .limit-input { min-width: 0; border: 0; border-radius: 0; background: transparent; text-align: center; appearance: textfield; -moz-appearance: textfield; }
+    .number-control .limit-input::-webkit-inner-spin-button,
+    .number-control .limit-input::-webkit-outer-spin-button { margin: 0; -webkit-appearance: none; appearance: none; }
+    .number-control .limit-input:focus { box-shadow: none; }
+    .number-control .limit-input:focus-visible { outline-offset: -3px; }
+    .number-step { display: inline-grid; flex: 0 0 28px; place-items: center; width: 28px; height: 28px; align-self: center; margin: 0 2px; border: 0; border-radius: 6px; background: transparent; color: var(--hud-muted); cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
+    .token-limit-control .number-step { height: 32px; }
+    .number-step svg { display: block; }
+    .number-step:hover { background: var(--hud-hover); color: var(--hud-accent-strong); }
+    .number-step:active { background: var(--hud-accent-soft); }
+    .hud-panel .number-step:focus-visible { outline-offset: -3px; }
     .limit-input { width: 58px; height: 28px; padding: 0 8px; border: 1px solid var(--hud-border); border-radius: var(--hud-radius-sm); background: var(--hud-field-bg); color: var(--hud-accent); font: 600 11px/1 var(--hud-mono); text-align: right; font-variant-numeric: tabular-nums; transition: 140ms ease; }
-    .token-limit-input { width: 108px; height: 32px; font-size: 13px; }
+    .token-limit-input { width: 88px; height: 32px; font-size: 13px; }
     .limit-input:hover { border-color: var(--hud-muted); }
     .limit-input:focus { border-color: var(--hud-accent); outline: none; box-shadow: 0 0 0 3px var(--hud-accent-soft); }
     .limit-unit { color: var(--hud-subtle); font-size: 10px; letter-spacing: 0.02em; }
@@ -477,6 +490,8 @@ export const HUD_STYLES = `
       .status-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .hud-panel { padding: 18px 16px 16px; }
       .usage-percent { font-size: 34px; }
+      .control-row { flex-wrap: wrap; gap: 8px 14px; }
+      .control-row > .limit-control { margin-left: auto; }
     }
 
     @media (prefers-reduced-motion: reduce) {

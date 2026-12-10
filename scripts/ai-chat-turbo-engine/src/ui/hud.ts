@@ -1095,7 +1095,9 @@ export function createHudUtils(deps: HudDeps): HudUtils {
           pillLoadRing,
           el("span", { className: "turbo-readout" }, [pillCountValue]),
         ]),
-        el("span", { className: "dock-mark", "aria-hidden": "true" }, ["AI"]),
+        el("span", { className: "dock-mark", "aria-hidden": "true" }, [
+          createUiIcon("bolt", 14),
+        ]),
       ],
     );
 
@@ -1453,6 +1455,36 @@ export function createHudUtils(deps: HudDeps): HudUtils {
       announce("活跃保留轮次：" + String(state.keepTurns) + "，设置已保存");
     });
 
+    const numberControl = (input: HTMLInputElement): HTMLElement => {
+      const label = input.getAttribute("aria-label") ?? "数值";
+      const stepButton = (direction: "minus" | "plus"): HTMLButtonElement => {
+        const button = el("button", {
+          className: "number-step",
+          type: "button",
+          "aria-label": (direction === "minus" ? "减少" : "增加") + label,
+          "aria-controls": input.id,
+        }, [createUiIcon(direction, 14)]);
+        button.addEventListener("click", () => {
+          const previous = input.value;
+          if (direction === "minus") input.stepDown();
+          else input.stepUp();
+          if (input.value !== previous) {
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        });
+        return button;
+      };
+      return el("div", {
+        className:
+          "number-control" +
+          (input.classList.contains("token-limit-input")
+            ? " token-limit-control"
+            : ""),
+        role: "group",
+        "aria-label": label,
+      }, [stepButton("minus"), input, stepButton("plus")]);
+    };
+
     const tokenLimitField = el("input", {
       className: "limit-input token-limit-input",
       id: "token-limit",
@@ -1601,7 +1633,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
       el("div", { className: "control-row" }, [
         el("label", { for: "token-limit" }, ["token 提醒上限（0 关闭）"]),
         el("div", { className: "limit-control" }, [
-          tokenLimitField,
+          numberControl(tokenLimitField),
           el("span", { className: "limit-unit" }, ["tokens"]),
         ]),
       ]),
@@ -1623,7 +1655,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
         el("div", { className: "control-row" }, [
           el("label", { for: "sidebar-peek-delay" }, ["侧栏探出延迟"]),
           el("div", { className: "limit-control" }, [
-            sidebarPeekDelayField,
+            numberControl(sidebarPeekDelayField),
             el("span", { className: "limit-unit" }, ["毫秒"]),
           ]),
         ]),
@@ -1632,7 +1664,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
             "移出后关闭延迟",
           ]),
           el("div", { className: "limit-control" }, [
-            sidebarPeekHideDelayField,
+            numberControl(sidebarPeekHideDelayField),
             el("span", { className: "limit-unit" }, ["毫秒"]),
           ]),
         ]),
