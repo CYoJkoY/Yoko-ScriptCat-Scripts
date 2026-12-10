@@ -1,4 +1,7 @@
-export function createUiIcon(name: "file" | "eye" | "close" | "bolt", size = 14): SVGSVGElement {
+export function createUiIcon(
+  name: "file" | "eye" | "close" | "bolt" | "minus" | "plus",
+  size = 14,
+): SVGSVGElement {
   const paths = {
     file: ["M6 3.5h7.7L18.5 8v12H6z", "M13.5 3.5V8h5"],
     eye: [
@@ -7,6 +10,8 @@ export function createUiIcon(name: "file" | "eye" | "close" | "bolt", size = 14)
     ],
     close: ["M5 5l14 14", "M19 5L5 19"],
     bolt: ["M13.2 2.5L5 13h6.1l-.8 8.5L19 10.2h-6.2z"],
+    minus: ["M6 12h12"],
+    plus: ["M12 6v12", "M6 12h12"],
   };
 
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");

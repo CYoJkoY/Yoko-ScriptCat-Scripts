@@ -34,6 +34,7 @@ import {
 } from "../state";
 import { createReportedStorage } from "../storage/reported";
 import { HUD_STYLES } from "./hud-styles";
+import { createUiIcon } from "./icons";
 
 const positionStore = createReportedStorage("localStorage", (failure) => {
   const scope =
@@ -1423,7 +1424,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
         type: "button",
         "aria-label": "减少活跃保留轮次",
       },
-      ["−"],
+      [createUiIcon("minus", 12)],
     );
     const stepInc = el(
       "button",
@@ -1431,7 +1432,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
         type: "button",
         "aria-label": "增加活跃保留轮次",
       },
-      ["+"],
+      [createUiIcon("plus", 12)],
     );
     stepDec.addEventListener("click", () => {
       if (state.keepTurns <= 2) return;
@@ -1671,7 +1672,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
         type: "button",
         "aria-label": "关闭面板",
       },
-      ["✕"],
+      [createUiIcon("close", 14)],
     );
     btnClose.addEventListener("click", () => togglePanel(false));
 
