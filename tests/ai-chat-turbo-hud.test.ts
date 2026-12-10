@@ -286,18 +286,20 @@ describe("HUD panel structure", () => {
       (node) => node.textContent,
     );
     expect(labels).toEqual([
+      "输入 token",
+      "输出 token",
       "消息总数",
       "已脱水",
       "代码折叠",
       "虚拟文件",
-      "输入 token",
-      "输出 token",
     ]);
 
     const order = [
+      "会话工具",
       "历史检索",
       "上下文交接",
-      "常用开关",
+      "功能开关",
+      "新对话快捷键",
       "高级设置",
     ].map((title) => panel.textContent.indexOf(title));
     expect(order.every((index) => index >= 0)).toBe(true);
@@ -382,8 +384,8 @@ describe("HUD panel structure", () => {
   it("uses cumulative input and output tokens for the readout and warning", () => {
     const state = createEngineState();
     state.totalTurns = 3;
-    state.tokenInput = 60_000;
-    state.tokenOutput = 40_000;
+    state.tokenInput = 180_000;
+    state.tokenOutput = 120_000;
     const { shadow, pill, hud } = createHud({ state });
     const warning = shadow.querySelector<HTMLElement>(".load-warning");
     if (!warning) throw new Error("Missing load warning");
@@ -393,15 +395,15 @@ describe("HUD panel structure", () => {
     expect(warning.textContent).toContain("调整提醒上限");
     expect(shadow.querySelector(".turbo-count")?.textContent).toBe("100%");
     expect(shadow.querySelector(".usage-percent")?.textContent).toBe("100%");
-    expect(shadow.querySelector(".usage-detail")?.textContent).toBe("100,000 / 100,000 tokens");
+    expect(shadow.querySelector(".usage-detail")?.textContent).toBe("300,000 / 300,000 tokens");
     expect(shadowInput(shadow, "token-limit").closest("details")).toBeNull();
     expect(pill.dataset["loadTone"]).toBe("critical");
-    expect(pill.title).toContain("100000/100000");
-    state.tokenOutput = 10_000;
+    expect(pill.title).toContain("300000/300000");
+    state.tokenOutput = 30_000;
     hud.updateHudDashboard();
     expect(pill.dataset["loadTone"]).toBe("warning");
     expect(shadow.querySelector(".turbo-count")?.textContent).toBe("70%");
-    state.tokenOutput = 90_000;
+    state.tokenOutput = 270_000;
     hud.updateHudDashboard();
     expect(shadow.querySelector(".turbo-count")?.textContent).toBe("150%");
     state.totalTurns = 900;
@@ -885,8 +887,8 @@ describe("HUD reset", () => {
     expect(state.hudTheme).toBe("auto");
     expect(state.keepTurns).toBe(8);
     expect(state.messageLimit).toBe(60);
-    expect(state.tokenLimit).toBe(100000);
-    expect(shadowInput(shadow, "token-limit").value).toBe("100000");
+    expect(state.tokenLimit).toBe(300000);
+    expect(shadowInput(shadow, "token-limit").value).toBe("300000");
     expect(state.pruneEnabled).toBe(true);
     expect(state.collapseCode).toBe(true);
     expect(state.virtualFileEnabled).toBe(true);
@@ -904,7 +906,7 @@ describe("HUD reset", () => {
       hudTheme: "auto",
       keepTurns: 8,
       messageLimit: 60,
-      tokenLimit: 100000,
+      tokenLimit: 300000,
     });
   });
 });
@@ -919,7 +921,7 @@ describe("HUD persisted config", () => {
     loadSavedConfig(state);
     expect(state.hudTheme).toBe("auto");
     expect(state.keepTurns).toBe(12);
-    expect(state.tokenLimit).toBe(100000);
+    expect(state.tokenLimit).toBe(300000);
     expect(state.collapseCode).toBe(false);
   });
 
@@ -993,7 +995,7 @@ describe("HUD persisted config", () => {
       pruneEnabled: true,
       keepTurns: 8,
       messageLimit: 60,
-      tokenLimit: 100000,
+      tokenLimit: 300000,
       collapseCode: true,
       virtualFileEnabled: true,
       rememberReasoning: true,
