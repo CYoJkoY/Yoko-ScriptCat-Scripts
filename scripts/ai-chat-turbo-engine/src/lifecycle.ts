@@ -62,6 +62,8 @@ import {
   TEXT_INDEX_INTERVAL,
   TOKEN_LEDGER_SAVE_DELAY,
   TOKEN_SETTLE_DELAY,
+  TOKEN_COUNT_START_DELAY,
+  TOKEN_COUNT_SLICE,
   TURN_MARKER_ATTRIBUTES,
   THROTTLE_INTERVAL,
   TURN_DISCOVERY_RETRY_INTERVAL,
@@ -176,6 +178,11 @@ export function initializeEngine(): void {
   // file, where the global `setTimeout` would otherwise return `Timeout`.
   type TimerHandle = number;
   let tokenLedgerSaveTimer: TimerHandle | null = null;
+  let tokenCountTimer: TimerHandle | null = null;
+  let tokenCountFrame: number | null = null;
+  let tokenCountJob: Generator<void> | null = null;
+  let tokenCountAgain = false;
+  let tokenCountNotBefore = 0;
   // 用户手动恢复过的轮次：即使仍在保留轮次之外也不再脱水，避免阅读被打断
   const restoredTurns = new Set<Element>();
   // 由引擎施加过脱水的轮次；恢复（含点击）时据此补扫该轮的代码块
@@ -676,13 +683,12 @@ export function initializeEngine(): void {
   }
 
   /** Fold every indexed message into the cumulative token ledger. */
-  function recordIndexedTokens(): void {
+  function* countIndexedTokens(): Generator<void> {
     const scope = tokenScope();
     const liveElements = new Set<Element>();
     // The same text can legitimately appear twice; the occurrence suffix keeps
     // the two messages apart without making the mark depend on DOM pruning.
     const occurrences = new Map<string, number>();
-    let changed = false;
     for (const record of turnTextIndex.getRecords()) {
       liveElements.add(record.element);
       const text = record.text;
@@ -694,6 +700,8 @@ export function initializeEngine(): void {
       const mark = baseMark + "#" + occurrence;
       if (tokenLedger[scope]?.entries[mark]?.settled === true) continue;
 
+      // Settled marks are skipped above; only BPE work yields a frame.
+      yield;
       const provisional = provisionalMarks.get(record.element);
       if (provisional !== undefined && provisional.mark === mark) {
         // The same message grew: recount incrementally, reusing the pieces
@@ -713,7 +721,6 @@ export function initializeEngine(): void {
           Date.now(),
         );
         scheduleMessageSettle(scope, mark);
-        changed = true;
         continue;
       }
       if (provisional !== undefined) {
@@ -736,16 +743,64 @@ export function initializeEngine(): void {
       );
       provisionalMarks.set(record.element, { scope, mark, text, counter });
       scheduleMessageSettle(scope, mark);
-      changed = true;
     }
     for (const element of Array.from(provisionalMarks.keys())) {
       if (!liveElements.has(element)) dropProvisionalMark(element);
     }
-    if (!changed) return;
-    const totals = sumConversationTokens(tokenLedger[scope]);
-    state.tokenInput = totals.inputTokens;
-    state.tokenOutput = totals.outputTokens;
-    scheduleTokenLedgerSave();
+  }
+
+  function cancelTokenCounting(): void {
+    if (tokenCountTimer !== null) window.clearTimeout(tokenCountTimer);
+    if (tokenCountFrame !== null) window.cancelAnimationFrame(tokenCountFrame);
+    tokenCountTimer = null;
+    tokenCountFrame = null;
+    tokenCountJob = null;
+    tokenCountAgain = false;
+  }
+
+  function runTokenCountFrame(): void {
+    tokenCountFrame = null;
+    if (isEngineDormant()) return;
+    tokenCountJob ??= countIndexedTokens();
+    const startedAt = performance.now();
+    for (let count = 0; count < TOKEN_COUNT_SLICE; count++) {
+      if (tokenCountJob.next().done) {
+        tokenCountJob = null;
+        break;
+      }
+      if (performance.now() - startedAt >= TEXT_INDEX_FRAME_BUDGET) break;
+    }
+    const previousInput = state.tokenInput;
+    const previousOutput = state.tokenOutput;
+    restoreTokenTotals();
+    if (
+      state.tokenInput !== previousInput ||
+      state.tokenOutput !== previousOutput
+    ) {
+      scheduleTokenLedgerSave();
+      hud?.updateHudDashboard();
+    }
+    if (tokenCountJob !== null || tokenCountAgain) {
+      if (tokenCountJob === null) tokenCountAgain = false;
+      tokenCountFrame = window.requestAnimationFrame(runTokenCountFrame);
+    }
+  }
+
+  function recordIndexedTokens(): void {
+    if (tokenCountJob !== null) {
+      tokenCountAgain = true;
+      return;
+    }
+    if (tokenCountFrame !== null || tokenCountTimer !== null) return;
+    const delay = tokenCountNotBefore - performance.now();
+    if (delay > 0) {
+      tokenCountTimer = window.setTimeout(() => {
+        tokenCountTimer = null;
+        tokenCountFrame = window.requestAnimationFrame(runTokenCountFrame);
+      }, delay);
+      return;
+    }
+    tokenCountFrame = window.requestAnimationFrame(runTokenCountFrame);
   }
 
   /**
@@ -908,6 +963,7 @@ export function initializeEngine(): void {
 
   /** Reset per-conversation caches when the route points at another chat. */
   function resetTurnIndexForNavigation(): void {
+    cancelTokenCounting();
     invalidateActiveTurnSelectorGroup();
     pendingCapsuleTurns.clear();
     if (capsuleFrame !== null) {
@@ -1051,6 +1107,7 @@ export function initializeEngine(): void {
 
   /** Remove every engine artifact and inline style from the host page. */
   function teardownEngine(): void {
+    cancelTokenCounting();
     newChatLock.deactivate();
     takeoverArmed = false;
     forgetTakeoverIntent();
@@ -1269,6 +1326,7 @@ export function initializeEngine(): void {
     // leave the engine UI on a redirect stub that has no site styles yet.
     if (isAuthOrRedirectRoute()) return;
     setEngineActive(true);
+    tokenCountNotBefore = performance.now() + TOKEN_COUNT_START_DELAY;
 
     loadSavedConfig(state);
     restoreTokenTotals();

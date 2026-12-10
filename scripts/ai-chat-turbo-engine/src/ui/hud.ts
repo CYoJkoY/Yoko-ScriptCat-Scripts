@@ -4,14 +4,14 @@ import {
   LOAD_RING_CIRCUMFERENCE,
   LOAD_RING_RADIUS,
   LOAD_WARNING_RATIO,
-  MESSAGE_LIMIT_MAX,
-  MESSAGE_LIMIT_MIN,
   SIDEBAR_PEEK_DELAY_MAX,
   SIDEBAR_PEEK_DELAY_MIN,
   SEARCH_LIMIT,
   SEARCH_PREVIEW_LIMIT,
   STORAGE_KEY_DOCK,
   STORAGE_KEY_POS,
+  TOKEN_LIMIT_MAX,
+  TOKEN_LIMIT_MIN,
 } from "../config";
 import type { CodeBlockUtils, ElementFactory } from "./code-blocks";
 import type { ReasoningUtils } from "../core/reasoning";
@@ -28,6 +28,7 @@ import {
   resetPersistedConfig,
   normalizeSidebarPeekDelay,
   normalizeSidebarPeekHideDelay,
+  normalizeTokenLimit,
   type EngineState,
   type HudTheme,
 } from "../state";
@@ -263,10 +264,11 @@ function detectHostTheme(): "light" | "dark" {
 }
 
 function resolveLoadTone(
-  totalTurns: number,
-  messageLimit: number,
+  used: number,
+  limit: number,
 ): "critical" | "warning" | "normal" {
-  const loadRatio = messageLimit > 0 ? totalTurns / messageLimit : 0;
+  if (limit <= 0) return "normal";
+  const loadRatio = used / limit;
   if (loadRatio >= 1) return "critical";
   if (loadRatio >= LOAD_WARNING_RATIO) return "warning";
   return "normal";
@@ -379,7 +381,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
   }
 
   let keepValue: HTMLElement | null = null;
-  let messageLimitInput: HTMLInputElement | null = null;
+  let tokenLimitInput: HTMLInputElement | null = null;
   let sidebarPeekDelayInput: HTMLInputElement | null = null;
   let sidebarPeekHideDelayInput: HTMLInputElement | null = null;
   let themeSelect: HTMLSelectElement | null = null;
@@ -441,8 +443,8 @@ export function createHudUtils(deps: HudDeps): HudUtils {
 
   function syncControls(): void {
     if (keepValue) keepValue.textContent = String(state.keepTurns);
-    if (messageLimitInput) {
-      messageLimitInput.value = String(state.messageLimit);
+    if (tokenLimitInput) {
+      tokenLimitInput.value = String(state.tokenLimit);
     }
     if (sidebarPeekDelayInput) {
       sidebarPeekDelayInput.value = String(state.sidebarPeekDelayMs);
@@ -537,7 +539,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
       "|" +
       String(state.tokenOutput) +
       "|" +
-      String(state.messageLimit);
+      String(state.tokenLimit);
     if (hudStats.signature === hudSignature) return;
     hudStats.signature = hudSignature;
 
@@ -548,11 +550,16 @@ export function createHudUtils(deps: HudDeps): HudUtils {
     hudStats.tokenInput.textContent = formatTokenCount(state.tokenInput);
     hudStats.tokenOutput.textContent = formatTokenCount(state.tokenOutput);
 
-    const loadProgress = Math.min(
-      1,
-      Math.max(0, state.totalTurns) / Math.max(1, state.messageLimit),
-    );
-    const loadTone = resolveLoadTone(state.totalTurns, state.messageLimit);
+    const totalTokens = state.tokenInput + state.tokenOutput;
+    const tokenLoad =
+      String(totalTokens) +
+      "/" +
+      (state.tokenLimit > 0 ? String(state.tokenLimit) : "未设上限");
+    const loadProgress =
+      state.tokenLimit > 0
+        ? Math.min(1, Math.max(0, totalTokens) / state.tokenLimit)
+        : 0;
+    const loadTone = resolveLoadTone(totalTokens, state.tokenLimit);
     const loadToneLabel =
       loadTone === "critical"
         ? "已达到提醒上限"
@@ -562,19 +569,15 @@ export function createHudUtils(deps: HudDeps): HudUtils {
 
     hudStats.pillRoot.dataset["loadTone"] = loadTone;
     hudStats.pillRoot.title =
-      "负载 " +
-      state.totalTurns +
-      "/" +
-      state.messageLimit +
+      "累计 token " +
+      tokenLoad +
       "（" +
       loadToneLabel +
       "）；点击打开面板，拖动可移动，拖到屏幕边缘会收成侧边条";
     hudStats.pillRoot.setAttribute(
       "aria-label",
-      "长对话负载 " +
-        state.totalTurns +
-        "/" +
-        state.messageLimit +
+      "累计 token " +
+        tokenLoad +
         "，" +
         loadToneLabel +
         "；消息 " +
@@ -587,8 +590,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
         fileCount +
         "；点击打开面板，拖动可移动，拖到屏幕边缘会收成侧边条",
     );
-    hudStats.totalStatusItem.dataset["loadTone"] = loadTone;
-    hudStats.pillCount.textContent = String(state.totalTurns);
+    hudStats.pillCount.textContent = formatTokenCount(totalTokens);
     hudStats.pillLoadProgress.setAttribute(
       "stroke-dashoffset",
       String(LOAD_RING_CIRCUMFERENCE * (1 - loadProgress)),
@@ -598,17 +600,13 @@ export function createHudUtils(deps: HudDeps): HudUtils {
     hudStats.warning.dataset["tone"] = loadTone;
     hudStats.warningText.textContent =
       loadTone === "critical"
-        ? "消息数已达到提醒上限（" +
-          state.totalTurns +
-          "/" +
-          state.messageLimit +
-          "）。建议检查脱水效果，或新建对话继续。"
+        ? "累计 token 已达到提醒上限（" +
+          tokenLoad +
+          "）。可新建对话继续，或调整提醒上限。"
         : loadTone === "warning"
-          ? "消息数已接近提醒上限（" +
-            state.totalTurns +
-            "/" +
-            state.messageLimit +
-            "）。可检查脱水效果，或新建对话继续。"
+          ? "累计 token 已接近提醒上限（" +
+            tokenLoad +
+            "）。可新建对话继续，或调整提醒上限。"
           : "";
   }
 
@@ -1067,11 +1065,9 @@ export function createHudUtils(deps: HudDeps): HudUtils {
         id: "pill-trigger",
         type: "button",
         "data-load-tone": "normal",
-        title: "负载 0/" + String(state.messageLimit) + "（负载正常）；点击打开面板，拖动可移动",
+        title: "累计 token；点击打开面板，拖动可移动",
         "aria-label":
-          "长对话负载 0/" +
-          String(state.messageLimit) +
-          "，负载正常；消息 0，已脱水 0，代码折叠 0，虚拟文件 0；点击打开面板，拖动可移动",
+          "累计 token；点击打开面板，拖动可移动",
         "aria-haspopup": "dialog",
         "aria-controls": "panel",
         "aria-expanded": "false",
@@ -1160,8 +1156,8 @@ export function createHudUtils(deps: HudDeps): HudUtils {
     warningSearch.addEventListener("click", () => searchInput?.focus());
     warningLimit.addEventListener("click", () => {
       if (advancedSettings) advancedSettings.open = true;
-      messageLimitInput?.focus();
-      messageLimitInput?.select();
+      tokenLimitInput?.focus();
+      tokenLimitInput?.select();
     });
 
     searchInput = el("input", {
@@ -1421,46 +1417,35 @@ export function createHudUtils(deps: HudDeps): HudUtils {
       announce("活跃保留轮次：" + String(state.keepTurns) + "，设置已保存");
     });
 
-    const limitInput = el("input", {
-      className: "limit-input",
-      id: "message-limit",
+    const tokenLimitField = el("input", {
+      className: "limit-input token-limit-input",
+      id: "token-limit",
       type: "number",
-      min: String(MESSAGE_LIMIT_MIN),
-      max: String(MESSAGE_LIMIT_MAX),
+      min: String(TOKEN_LIMIT_MIN),
+      max: String(TOKEN_LIMIT_MAX),
       step: "1",
-      value: String(state.messageLimit),
-      title:
-        "消息提醒上限，范围 " +
-        String(MESSAGE_LIMIT_MIN) +
-        " 至 " +
-        String(MESSAGE_LIMIT_MAX),
-      "aria-label": "消息提醒上限",
+      value: String(state.tokenLimit),
+      title: "累计输入与输出 token 的提醒上限，0 关闭提醒，最大 2000000",
+      "aria-label": "token 提醒上限",
     });
-    limitInput.value = String(state.messageLimit);
-    limitInput.addEventListener("change", () => {
-      const rawValue = limitInput.value.trim();
-      if (rawValue === "") {
-        limitInput.value = String(state.messageLimit);
+    tokenLimitField.value = String(state.tokenLimit);
+    tokenLimitField.addEventListener("change", () => {
+      const value = tokenLimitField.value.trim();
+      if (value === "") {
+        tokenLimitField.value = String(state.tokenLimit);
         return;
       }
-      const numericLimit = Number(rawValue);
-      if (
-        !Number.isInteger(numericLimit) ||
-        numericLimit < MESSAGE_LIMIT_MIN ||
-        numericLimit > MESSAGE_LIMIT_MAX
-      ) {
-        limitInput.value = String(state.messageLimit);
-        return;
-      }
-      state.messageLimit = numericLimit;
-      limitInput.value = String(state.messageLimit);
+      state.tokenLimit = normalizeTokenLimit(value);
+      tokenLimitField.value = String(state.tokenLimit);
       saveConfig();
       updateHudDashboard();
       announce(
-        "消息提醒上限：" + String(state.messageLimit) + "，设置已保存",
+        "token 提醒上限：" +
+          (state.tokenLimit > 0 ? String(state.tokenLimit) : "已关闭") +
+          "，设置已保存",
       );
     });
-    messageLimitInput = limitInput;
+    tokenLimitInput = tokenLimitField;
 
     const sidebarPeekDelayField = el("input", {
       className: "limit-input",
@@ -1569,15 +1554,15 @@ export function createHudUtils(deps: HudDeps): HudUtils {
 
     const advancedBody = el("div", { className: "advanced-body" }, [
       el("div", { className: "control-row" }, [
-        el("span", {}, ["活跃保留轮次"]),
-        el("div", { className: "stepper" }, [stepDec, keepValue, stepInc]),
+        el("label", { for: "token-limit" }, ["token 提醒上限（0 关闭）"]),
+        el("div", { className: "limit-control" }, [
+          tokenLimitField,
+          el("span", { className: "limit-unit" }, ["tokens"]),
+        ]),
       ]),
       el("div", { className: "control-row" }, [
-        el("label", { for: "message-limit" }, ["消息提醒上限"]),
-        el("div", { className: "limit-control" }, [
-          limitInput,
-          el("span", { className: "limit-unit" }, ["条"]),
-        ]),
+        el("span", {}, ["活跃保留轮次"]),
+        el("div", { className: "stepper" }, [stepDec, keepValue, stepInc]),
       ]),
       el("div", { className: "control-row" }, [
         el("label", { for: "sidebar-peek-delay" }, ["侧栏探出延迟"]),
@@ -1790,7 +1775,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
     searchInput = null;
     searchResultsBox = null;
     keepValue = null;
-    messageLimitInput = null;
+    tokenLimitInput = null;
     sidebarPeekDelayInput = null;
     sidebarPeekHideDelayInput = null;
     themeSelect = null;

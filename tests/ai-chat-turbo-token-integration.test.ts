@@ -2,7 +2,10 @@
 /// <reference types="vitest/jsdom" />
 /// <reference path="../scripts/ai-chat-turbo-engine/src/build-constants.d.ts" />
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { STORAGE_KEY_TOKEN_LEDGER } from "../scripts/ai-chat-turbo-engine/src/config";
+import {
+  STORAGE_KEY_TOKEN_LEDGER,
+  TOKEN_COUNT_START_DELAY,
+} from "../scripts/ai-chat-turbo-engine/src/config";
 import { HUD_ID } from "../scripts/ai-chat-turbo-engine/src/config";
 
 /*
@@ -139,6 +142,55 @@ afterEach(() => {
 });
 
 describe("cumulative token ledger in the engine", () => {
+  /*
+   * Each case boots the whole engine, and a fresh module instance rebuilds the
+   * ~1 MB BPE vocabulary. Under the full parallel suite that exceeds the 5 s
+   * default, so these integration cases get an explicit budget.
+   */
+  const integrationTimeout = 20000;
+
+  it("shows the restored ledger before deferring the first token count", async () => {
+    window.localStorage.setItem(
+      STORAGE_KEY_TOKEN_LEDGER,
+      JSON.stringify({
+        "chatgpt.com/c/deferred-count": {
+          entries: {
+            "id:earlier-user": {
+              inputTokens: 123,
+              outputTokens: 0,
+              settled: true,
+              ts: 1,
+            },
+            "id:earlier-answer": {
+              inputTokens: 0,
+              outputTokens: 456,
+              settled: true,
+              ts: 2,
+            },
+          },
+          order: ["id:earlier-user", "id:earlier-answer"],
+          ts: 2,
+        },
+      }),
+    );
+    window.history.replaceState({}, "", "/c/deferred-count");
+    const list = transcript();
+    list.append(message("user", "new prompt", "new-user"));
+    document.body.append(list);
+
+    await bootEngine();
+    expect(statusValue("输入 token")).toBe("123");
+    expect(statusValue("输出 token")).toBe("456");
+    expect(hudShadowRoot().querySelector(".turbo-count")?.textContent).toBe(
+      "579",
+    );
+
+    await vi.advanceTimersByTimeAsync(TOKEN_COUNT_START_DELAY - 100);
+    expect(statusValue("输入 token")).toBe("123");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(Number(statusValue("输入 token"))).toBeGreaterThan(123);
+  }, integrationTimeout);
+
   it("counts a chat once and restores it when the chat is reopened", async () => {
     window.history.replaceState({}, "", "/c/example-chat");
     const list = transcript();
@@ -184,7 +236,7 @@ describe("cumulative token ledger in the engine", () => {
     // The reopened answer is provisional again: counted once, not twice.
     expect(totals.input).toBe(Number(firstInput));
     expect(totals.output).toBe(Number(firstOutput));
-  });
+  }, integrationTimeout);
 
   it("restores persisted totals on a fresh page load", async () => {
     // A previous visit left this ledger behind in localStorage.
@@ -219,7 +271,7 @@ describe("cumulative token ledger in the engine", () => {
 
     expect(statusValue("输入 token")).toBe("123");
     expect(statusValue("输出 token")).toBe("456");
-  });
+  }, integrationTimeout);
 
   it("replaces a provisional count while an answer grows", async () => {
     window.history.replaceState({}, "", "/c/growing-answer");
@@ -234,5 +286,5 @@ describe("cumulative token ledger in the engine", () => {
     answer.querySelector("div")!.textContent = "第一段，然后继续输出更多内容。";
     await pump(12);
     expect(Number(statusValue("输出 token"))).toBeGreaterThan(before);
-  });
+  }, integrationTimeout);
 });
