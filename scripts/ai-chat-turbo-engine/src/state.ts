@@ -1,5 +1,6 @@
 import {
   DEFAULT_MESSAGE_LIMIT,
+  DEFAULT_TOKEN_LIMIT,
   MESSAGE_LIMIT_MAX,
   MESSAGE_LIMIT_MIN,
   SIDEBAR_PEEK_DELAY_MAX,
@@ -7,6 +8,8 @@ import {
   SIDEBAR_PEEK_HIDE_DELAY_MS,
   SIDEBAR_PEEK_SHOW_DELAY_MS,
   STORAGE_KEY_CONFIG,
+  TOKEN_LIMIT_MAX,
+  TOKEN_LIMIT_MIN,
 } from "./config";
 import { reportRecoverableError } from "./core/diagnostics";
 import { createReportedStorage } from "./storage/reported";
@@ -18,6 +21,7 @@ export interface PersistedEngineConfig {
   pruneEnabled: boolean;
   keepTurns: number;
   messageLimit: number;
+  tokenLimit: number;
   collapseCode: boolean;
   virtualFileEnabled: boolean;
   sidebarPeekEnabled: boolean;
@@ -33,6 +37,7 @@ const DEFAULT_PERSISTED_CONFIG: PersistedEngineConfig = {
   pruneEnabled: true,
   keepTurns: 8,
   messageLimit: DEFAULT_MESSAGE_LIMIT,
+  tokenLimit: DEFAULT_TOKEN_LIMIT,
   collapseCode: true,
   virtualFileEnabled: true,
   sidebarPeekEnabled: true,
@@ -109,6 +114,15 @@ export function normalizeMessageLimit(rawLimit: unknown): number {
   );
 }
 
+export function normalizeTokenLimit(rawLimit: unknown): number {
+  const numericLimit = Number(rawLimit);
+  if (!Number.isFinite(numericLimit)) return DEFAULT_TOKEN_LIMIT;
+  return Math.min(
+    TOKEN_LIMIT_MAX,
+    Math.max(TOKEN_LIMIT_MIN, Math.round(numericLimit)),
+  );
+}
+
 function isSavedConfig(value: unknown): value is SavedEngineConfig {
   return typeof value === "object" && value !== null;
 }
@@ -128,6 +142,12 @@ export function loadSavedConfig(state: EngineState): void {
       Number.isFinite(parsed.messageLimit)
     ) {
       state.messageLimit = normalizeMessageLimit(parsed.messageLimit);
+    }
+    if (
+      typeof parsed.tokenLimit === "number" &&
+      Number.isFinite(parsed.tokenLimit)
+    ) {
+      state.tokenLimit = normalizeTokenLimit(parsed.tokenLimit);
     }
     if (typeof parsed.pruneEnabled === "boolean") {
       state.pruneEnabled = parsed.pruneEnabled;
@@ -188,6 +208,7 @@ export function saveCurrentConfig(state: EngineState): void {
     const config: PersistedEngineConfig = {
       keepTurns: state.keepTurns,
       messageLimit: state.messageLimit,
+      tokenLimit: state.tokenLimit,
       pruneEnabled: state.pruneEnabled,
       collapseCode: state.collapseCode,
       virtualFileEnabled: state.virtualFileEnabled,

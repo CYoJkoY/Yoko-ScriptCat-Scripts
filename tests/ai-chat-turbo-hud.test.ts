@@ -345,9 +345,9 @@ describe("HUD panel structure", () => {
 
     expect(
       shadow
-        .querySelector('label[for="message-limit"]')
+        .querySelector('label[for="token-limit"]')
         ?.textContent?.trim(),
-    ).toBe("消息提醒上限");
+    ).toBe("token 提醒上限（0 关闭）");
     expect(
       shadow
         .querySelector('label[for="hud-theme"]')
@@ -378,18 +378,65 @@ describe("HUD panel structure", () => {
     ).toBe("界面主题");
   });
 
-  it("surfaces a warning action when the message count reaches the limit", () => {
+  it("uses cumulative input and output tokens for the readout and warning", () => {
     const state = createEngineState();
-    state.totalTurns = 60;
-    state.messageLimit = 60;
-    const { shadow } = createHud({ state });
+    state.totalTurns = 3;
+    state.tokenInput = 60_000;
+    state.tokenOutput = 40_000;
+    const { shadow, pill, hud } = createHud({ state });
     const warning = shadow.querySelector<HTMLElement>(".load-warning");
     if (!warning) throw new Error("Missing load warning");
     expect(warning.hidden).toBe(false);
-    expect(warning.textContent).toContain("消息数已达到提醒上限");
+    expect(warning.textContent).toContain("累计 token 已达到提醒上限");
     expect(warning.textContent).toContain("检索会话");
     expect(warning.textContent).toContain("调整提醒上限");
-    expect(shadow.querySelector(".turbo-count")?.textContent).toBe("60");
+    expect(shadow.querySelector(".turbo-count")?.textContent).toBe("100.0k");
+    expect(pill.dataset["loadTone"]).toBe("critical");
+    expect(pill.title).toContain("100000/100000");
+    state.tokenOutput = 10_000;
+    hud.updateHudDashboard();
+    expect(pill.dataset["loadTone"]).toBe("warning");
+    state.totalTurns = 900;
+    state.tokenInput = 1;
+    state.tokenOutput = 2;
+    hud.updateHudDashboard();
+    expect(pill.dataset["loadTone"]).toBe("normal");
+    expect(warning.hidden).toBe(true);
+    expect(shadow.querySelector(".turbo-count")?.textContent).toBe("3");
+  });
+
+  it("saves a token ceiling, restores it and supports disabling warnings", () => {
+    const { shadow, state, hud, pill } = createHud();
+    const input = shadowInput(shadow, "token-limit");
+    input.value = "256000";
+    input.dispatchEvent(new Event("change"));
+    const restored = createEngineState();
+    loadSavedConfig(restored);
+    expect(restored.tokenLimit).toBe(256000);
+    state.tokenInput = 256000;
+    hud.updateHudDashboard();
+    const adjust = Array.from(shadow.querySelectorAll("button")).find(
+      (button) => button.textContent === "调整提醒上限",
+    );
+    adjust?.click();
+    expect(
+      (shadow.getElementById("advanced-settings") as HTMLDetailsElement).open,
+    ).toBe(true);
+    expect(shadow.activeElement).toBe(input);
+    input.value = "0";
+    input.dispatchEvent(new Event("change"));
+    expect(state.tokenLimit).toBe(0);
+    expect(pill.dataset["loadTone"]).toBe("normal");
+    expect(pill.title).toContain("未设上限");
+    expect(shadow.querySelector<HTMLElement>(".load-warning")?.hidden).toBe(
+      true,
+    );
+    input.value = "";
+    input.dispatchEvent(new Event("change"));
+    expect(input.value).toBe("0");
+    input.value = "9000000";
+    input.dispatchEvent(new Event("change"));
+    expect(state.tokenLimit).toBe(2_000_000);
   });
 });
 
@@ -806,6 +853,7 @@ describe("HUD reset", () => {
     state.hudTheme = "dark";
     state.keepTurns = 22;
     state.messageLimit = 999;
+    state.tokenLimit = 256000;
     state.pruneEnabled = false;
     state.collapseCode = false;
     state.virtualFileEnabled = false;
@@ -824,6 +872,8 @@ describe("HUD reset", () => {
     expect(state.hudTheme).toBe("auto");
     expect(state.keepTurns).toBe(8);
     expect(state.messageLimit).toBe(60);
+    expect(state.tokenLimit).toBe(100000);
+    expect(shadowInput(shadow, "token-limit").value).toBe("100000");
     expect(state.pruneEnabled).toBe(true);
     expect(state.collapseCode).toBe(true);
     expect(state.virtualFileEnabled).toBe(true);
@@ -841,6 +891,7 @@ describe("HUD reset", () => {
       hudTheme: "auto",
       keepTurns: 8,
       messageLimit: 60,
+      tokenLimit: 100000,
     });
   });
 });
@@ -855,6 +906,7 @@ describe("HUD persisted config", () => {
     loadSavedConfig(state);
     expect(state.hudTheme).toBe("auto");
     expect(state.keepTurns).toBe(12);
+    expect(state.tokenLimit).toBe(100000);
     expect(state.collapseCode).toBe(false);
   });
 
@@ -928,6 +980,7 @@ describe("HUD persisted config", () => {
       pruneEnabled: true,
       keepTurns: 8,
       messageLimit: 60,
+      tokenLimit: 100000,
       collapseCode: true,
       virtualFileEnabled: true,
       rememberReasoning: true,

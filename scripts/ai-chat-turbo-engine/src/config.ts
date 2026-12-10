@@ -13,6 +13,9 @@ export const CODE_PREVIEW_HEIGHT = 200;
 export const DEFAULT_MESSAGE_LIMIT = 60;
 export const MESSAGE_LIMIT_MIN = 10;
 export const MESSAGE_LIMIT_MAX = 999;
+export const DEFAULT_TOKEN_LIMIT = 100_000;
+export const TOKEN_LIMIT_MIN = 0;
+export const TOKEN_LIMIT_MAX = 2_000_000;
 export const SIDEBAR_PEEK_DELAY_MIN = 0;
 export const SIDEBAR_PEEK_DELAY_MAX = 2000;
 export const SIDEBAR_PEEK_SHOW_DELAY_MS = 180;
@@ -87,6 +90,8 @@ export const TEXT_INDEX_INTERVAL = 450;
 export const TOKEN_LEDGER_SAVE_DELAY = 800;
 /** A message that stopped changing for this long is final and marked settled. */
 export const TOKEN_SETTLE_DELAY = 2000;
+export const TOKEN_COUNT_START_DELAY = 1200;
+export const TOKEN_COUNT_SLICE = 12;
 /** Wall-clock budget for one incremental text extraction slice. */
 export const TEXT_INDEX_FRAME_BUDGET = 8;
 /** Throttle for code block re-scan after content mutations. */

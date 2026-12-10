@@ -286,6 +286,7 @@ export const HUD_STYLES = `
     .stepper span { min-width: 30px; text-align: center; font-size: 11px; font-family: ui-monospace, monospace; color: var(--hud-text); }
     .limit-control { display: inline-flex; align-items: center; gap: 5px; }
     .limit-input { width: 58px; height: 26px; padding: 0 6px; border: 1px solid var(--hud-border); border-radius: 7px; background: var(--hud-field-bg); color: var(--hud-text); font: 650 11px/1 ui-monospace, monospace; text-align: right; font-variant-numeric: tabular-nums; }
+    .token-limit-input { width: 88px; }
     .limit-input:hover { border-color: var(--hud-accent); }
     .limit-unit { color: var(--hud-muted); font-size: 10px; }
     .theme-select { height: 26px; padding: 0 6px; border: 1px solid var(--hud-border); border-radius: 7px; background: var(--hud-field-bg); color: var(--hud-text); font-size: 11px; }
