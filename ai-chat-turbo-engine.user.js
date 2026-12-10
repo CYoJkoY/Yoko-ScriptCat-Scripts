@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.31
+// @version      0.23.32
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -174,6 +174,9 @@
   var DEFAULT_MESSAGE_LIMIT = 60;
   var MESSAGE_LIMIT_MIN = 10;
   var MESSAGE_LIMIT_MAX = 999;
+  var DEFAULT_TOKEN_LIMIT = 1e5;
+  var TOKEN_LIMIT_MIN = 0;
+  var TOKEN_LIMIT_MAX = 2e6;
   var SIDEBAR_PEEK_DELAY_MIN = 0;
   var SIDEBAR_PEEK_DELAY_MAX = 2e3;
   var SIDEBAR_PEEK_SHOW_DELAY_MS = 180;
@@ -238,6 +241,8 @@
   var TEXT_INDEX_INTERVAL = 450;
   var TOKEN_LEDGER_SAVE_DELAY = 800;
   var TOKEN_SETTLE_DELAY = 2e3;
+  var TOKEN_COUNT_START_DELAY = 1200;
+  var TOKEN_COUNT_SLICE = 12;
   var TEXT_INDEX_FRAME_BUDGET = 8;
   var CODE_SCAN_INTERVAL = 250;
   var TURN_DISCOVERY_RETRY_INTERVAL = 1e3;
@@ -4407,6 +4412,7 @@ ${CODE_FENCE}
     pruneEnabled: true,
     keepTurns: 8,
     messageLimit: DEFAULT_MESSAGE_LIMIT,
+    tokenLimit: DEFAULT_TOKEN_LIMIT,
     collapseCode: true,
     virtualFileEnabled: true,
     sidebarPeekEnabled: true,
@@ -4455,6 +4461,14 @@ ${CODE_FENCE}
       Math.max(MESSAGE_LIMIT_MIN, Math.round(numericLimit))
     );
   }
+  function normalizeTokenLimit(rawLimit) {
+    const numericLimit = Number(rawLimit);
+    if (!Number.isFinite(numericLimit)) return DEFAULT_TOKEN_LIMIT;
+    return Math.min(
+      TOKEN_LIMIT_MAX,
+      Math.max(TOKEN_LIMIT_MIN, Math.round(numericLimit))
+    );
+  }
   function isSavedConfig(value) {
     return typeof value === "object" && value !== null;
   }
@@ -4469,6 +4483,9 @@ ${CODE_FENCE}
       }
       if (typeof parsed.messageLimit === "number" && Number.isFinite(parsed.messageLimit)) {
         state.messageLimit = normalizeMessageLimit(parsed.messageLimit);
+      }
+      if (typeof parsed.tokenLimit === "number" && Number.isFinite(parsed.tokenLimit)) {
+        state.tokenLimit = normalizeTokenLimit(parsed.tokenLimit);
       }
       if (typeof parsed.pruneEnabled === "boolean") {
         state.pruneEnabled = parsed.pruneEnabled;
@@ -4516,6 +4533,7 @@ ${CODE_FENCE}
       const config = {
         keepTurns: state.keepTurns,
         messageLimit: state.messageLimit,
+        tokenLimit: state.tokenLimit,
         pruneEnabled: state.pruneEnabled,
         collapseCode: state.collapseCode,
         virtualFileEnabled: state.virtualFileEnabled,
@@ -10392,6 +10410,7 @@ ${contentText}`);
     .stepper span { min-width: 30px; text-align: center; font-size: 11px; font-family: ui-monospace, monospace; color: var(--hud-text); }
     .limit-control { display: inline-flex; align-items: center; gap: 5px; }
     .limit-input { width: 58px; height: 26px; padding: 0 6px; border: 1px solid var(--hud-border); border-radius: 7px; background: var(--hud-field-bg); color: var(--hud-text); font: 650 11px/1 ui-monospace, monospace; text-align: right; font-variant-numeric: tabular-nums; }
+    .token-limit-input { width: 88px; }
     .limit-input:hover { border-color: var(--hud-accent); }
     .limit-unit { color: var(--hud-muted); font-size: 10px; }
     .theme-select { height: 26px; padding: 0 6px; border: 1px solid var(--hud-border); border-radius: 7px; background: var(--hud-field-bg); color: var(--hud-text); font-size: 11px; }
@@ -10561,8 +10580,9 @@ ${contentText}`);
     }
     return "light";
   }
-  function resolveLoadTone(totalTurns, messageLimit) {
-    const loadRatio = messageLimit > 0 ? totalTurns / messageLimit : 0;
+  function resolveLoadTone(used, limit) {
+    if (limit <= 0) return "normal";
+    const loadRatio = used / limit;
     if (loadRatio >= 1) return "critical";
     if (loadRatio >= LOAD_WARNING_RATIO) return "warning";
     return "normal";
@@ -10654,7 +10674,7 @@ ${contentText}`);
       dockController?.(side, wasDocked);
     }
     let keepValue = null;
-    let messageLimitInput = null;
+    let tokenLimitInput = null;
     let sidebarPeekDelayInput = null;
     let sidebarPeekHideDelayInput = null;
     let themeSelect = null;
@@ -10709,8 +10729,8 @@ ${contentText}`);
     }
     function syncControls() {
       if (keepValue) keepValue.textContent = String(state.keepTurns);
-      if (messageLimitInput) {
-        messageLimitInput.value = String(state.messageLimit);
+      if (tokenLimitInput) {
+        tokenLimitInput.value = String(state.tokenLimit);
       }
       if (sidebarPeekDelayInput) {
         sidebarPeekDelayInput.value = String(state.sidebarPeekDelayMs);
@@ -10784,7 +10804,7 @@ ${contentText}`);
       syncTheme();
       if (!hudStats) return;
       const fileCount = activeFileCount();
-      const hudSignature = String(state.totalTurns) + "|" + String(state.hiddenCount) + "|" + String(state.foldedCodeCount) + "|" + String(fileCount) + "|" + String(state.tokenInput) + "|" + String(state.tokenOutput) + "|" + String(state.messageLimit);
+      const hudSignature = String(state.totalTurns) + "|" + String(state.hiddenCount) + "|" + String(state.foldedCodeCount) + "|" + String(fileCount) + "|" + String(state.tokenInput) + "|" + String(state.tokenOutput) + "|" + String(state.tokenLimit);
       if (hudStats.signature === hudSignature) return;
       hudStats.signature = hudSignature;
       hudStats.total.textContent = String(state.totalTurns);
@@ -10793,27 +10813,25 @@ ${contentText}`);
       hudStats.files.textContent = String(fileCount);
       hudStats.tokenInput.textContent = formatTokenCount(state.tokenInput);
       hudStats.tokenOutput.textContent = formatTokenCount(state.tokenOutput);
-      const loadProgress = Math.min(
-        1,
-        Math.max(0, state.totalTurns) / Math.max(1, state.messageLimit)
-      );
-      const loadTone = resolveLoadTone(state.totalTurns, state.messageLimit);
+      const totalTokens = state.tokenInput + state.tokenOutput;
+      const tokenLoad = String(totalTokens) + "/" + (state.tokenLimit > 0 ? String(state.tokenLimit) : "未设上限");
+      const loadProgress = state.tokenLimit > 0 ? Math.min(1, Math.max(0, totalTokens) / state.tokenLimit) : 0;
+      const loadTone = resolveLoadTone(totalTokens, state.tokenLimit);
       const loadToneLabel = loadTone === "critical" ? "已达到提醒上限" : loadTone === "warning" ? "接近提醒上限" : "负载正常";
       hudStats.pillRoot.dataset["loadTone"] = loadTone;
-      hudStats.pillRoot.title = "负载 " + state.totalTurns + "/" + state.messageLimit + "（" + loadToneLabel + "）；点击打开面板，拖动可移动，拖到屏幕边缘会收成侧边条";
+      hudStats.pillRoot.title = "累计 token " + tokenLoad + "（" + loadToneLabel + "）；点击打开面板，拖动可移动，拖到屏幕边缘会收成侧边条";
       hudStats.pillRoot.setAttribute(
         "aria-label",
-        "长对话负载 " + state.totalTurns + "/" + state.messageLimit + "，" + loadToneLabel + "；消息 " + state.totalTurns + "，已脱水 " + state.hiddenCount + "，代码折叠 " + state.foldedCodeCount + "，虚拟文件 " + fileCount + "；点击打开面板，拖动可移动，拖到屏幕边缘会收成侧边条"
+        "累计 token " + tokenLoad + "，" + loadToneLabel + "；消息 " + state.totalTurns + "，已脱水 " + state.hiddenCount + "，代码折叠 " + state.foldedCodeCount + "，虚拟文件 " + fileCount + "；点击打开面板，拖动可移动，拖到屏幕边缘会收成侧边条"
       );
-      hudStats.totalStatusItem.dataset["loadTone"] = loadTone;
-      hudStats.pillCount.textContent = String(state.totalTurns);
+      hudStats.pillCount.textContent = formatTokenCount(totalTokens);
       hudStats.pillLoadProgress.setAttribute(
         "stroke-dashoffset",
         String(LOAD_RING_CIRCUMFERENCE * (1 - loadProgress))
       );
       hudStats.warning.hidden = loadTone === "normal";
       hudStats.warning.dataset["tone"] = loadTone;
-      hudStats.warningText.textContent = loadTone === "critical" ? "消息数已达到提醒上限（" + state.totalTurns + "/" + state.messageLimit + "）。建议检查脱水效果，或新建对话继续。" : loadTone === "warning" ? "消息数已接近提醒上限（" + state.totalTurns + "/" + state.messageLimit + "）。可检查脱水效果，或新建对话继续。" : "";
+      hudStats.warningText.textContent = loadTone === "critical" ? "累计 token 已达到提醒上限（" + tokenLoad + "）。可新建对话继续，或调整提醒上限。" : loadTone === "warning" ? "累计 token 已接近提醒上限（" + tokenLoad + "）。可新建对话继续，或调整提醒上限。" : "";
     }
     function getFocusableElements() {
       if (!hudStats) return [];
@@ -11202,8 +11220,8 @@ ${contentText}`);
           id: "pill-trigger",
           type: "button",
           "data-load-tone": "normal",
-          title: "负载 0/" + String(state.messageLimit) + "（负载正常）；点击打开面板，拖动可移动",
-          "aria-label": "长对话负载 0/" + String(state.messageLimit) + "，负载正常；消息 0，已脱水 0，代码折叠 0，虚拟文件 0；点击打开面板，拖动可移动",
+          title: "累计 token；点击打开面板，拖动可移动",
+          "aria-label": "累计 token；点击打开面板，拖动可移动",
           "aria-haspopup": "dialog",
           "aria-controls": "panel",
           "aria-expanded": "false"
@@ -11288,8 +11306,8 @@ ${contentText}`);
       warningSearch.addEventListener("click", () => searchInput?.focus());
       warningLimit.addEventListener("click", () => {
         if (advancedSettings) advancedSettings.open = true;
-        messageLimitInput?.focus();
-        messageLimitInput?.select();
+        tokenLimitInput?.focus();
+        tokenLimitInput?.select();
       });
       searchInput = el("input", {
         className: "search-input",
@@ -11518,38 +11536,33 @@ ${contentText}`);
         requestUpdate();
         announce("活跃保留轮次：" + String(state.keepTurns) + "，设置已保存");
       });
-      const limitInput = el("input", {
-        className: "limit-input",
-        id: "message-limit",
+      const tokenLimitField = el("input", {
+        className: "limit-input token-limit-input",
+        id: "token-limit",
         type: "number",
-        min: String(MESSAGE_LIMIT_MIN),
-        max: String(MESSAGE_LIMIT_MAX),
+        min: String(TOKEN_LIMIT_MIN),
+        max: String(TOKEN_LIMIT_MAX),
         step: "1",
-        value: String(state.messageLimit),
-        title: "消息提醒上限，范围 " + String(MESSAGE_LIMIT_MIN) + " 至 " + String(MESSAGE_LIMIT_MAX),
-        "aria-label": "消息提醒上限"
+        value: String(state.tokenLimit),
+        title: "累计输入与输出 token 的提醒上限，0 关闭提醒，最大 2000000",
+        "aria-label": "token 提醒上限"
       });
-      limitInput.value = String(state.messageLimit);
-      limitInput.addEventListener("change", () => {
-        const rawValue = limitInput.value.trim();
-        if (rawValue === "") {
-          limitInput.value = String(state.messageLimit);
+      tokenLimitField.value = String(state.tokenLimit);
+      tokenLimitField.addEventListener("change", () => {
+        const value = tokenLimitField.value.trim();
+        if (value === "") {
+          tokenLimitField.value = String(state.tokenLimit);
           return;
         }
-        const numericLimit = Number(rawValue);
-        if (!Number.isInteger(numericLimit) || numericLimit < MESSAGE_LIMIT_MIN || numericLimit > MESSAGE_LIMIT_MAX) {
-          limitInput.value = String(state.messageLimit);
-          return;
-        }
-        state.messageLimit = numericLimit;
-        limitInput.value = String(state.messageLimit);
+        state.tokenLimit = normalizeTokenLimit(value);
+        tokenLimitField.value = String(state.tokenLimit);
         saveConfig();
         updateHudDashboard();
         announce(
-          "消息提醒上限：" + String(state.messageLimit) + "，设置已保存"
+          "token 提醒上限：" + (state.tokenLimit > 0 ? String(state.tokenLimit) : "已关闭") + "，设置已保存"
         );
       });
-      messageLimitInput = limitInput;
+      tokenLimitInput = tokenLimitField;
       const sidebarPeekDelayField = el("input", {
         className: "limit-input",
         id: "sidebar-peek-delay",
@@ -11634,15 +11647,15 @@ ${contentText}`);
       resetButton.addEventListener("click", resetAllSettings);
       const advancedBody = el("div", { className: "advanced-body" }, [
         el("div", { className: "control-row" }, [
-          el("span", {}, ["活跃保留轮次"]),
-          el("div", { className: "stepper" }, [stepDec, keepValue, stepInc])
+          el("label", { for: "token-limit" }, ["token 提醒上限（0 关闭）"]),
+          el("div", { className: "limit-control" }, [
+            tokenLimitField,
+            el("span", { className: "limit-unit" }, ["tokens"])
+          ])
         ]),
         el("div", { className: "control-row" }, [
-          el("label", { for: "message-limit" }, ["消息提醒上限"]),
-          el("div", { className: "limit-control" }, [
-            limitInput,
-            el("span", { className: "limit-unit" }, ["条"])
-          ])
+          el("span", {}, ["活跃保留轮次"]),
+          el("div", { className: "stepper" }, [stepDec, keepValue, stepInc])
         ]),
         el("div", { className: "control-row" }, [
           el("label", { for: "sidebar-peek-delay" }, ["侧栏探出延迟"]),
@@ -11843,7 +11856,7 @@ ${contentText}`);
       searchInput = null;
       searchResultsBox = null;
       keepValue = null;
-      messageLimitInput = null;
+      tokenLimitInput = null;
       sidebarPeekDelayInput = null;
       sidebarPeekHideDelayInput = null;
       themeSelect = null;
@@ -14314,7 +14327,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.31";
+    const VERSION = "0.23.32";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
@@ -14375,6 +14388,11 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
     const navigationTracker = createNavigationTracker(window.location);
     const tokenLedger = loadTokenLedger();
     let tokenLedgerSaveTimer = null;
+    let tokenCountTimer = null;
+    let tokenCountFrame = null;
+    let tokenCountJob = null;
+    let tokenCountAgain = false;
+    let tokenCountNotBefore = 0;
     const restoredTurns = /* @__PURE__ */ new Set();
     const dehydratedTurns = /* @__PURE__ */ new Set();
     let isSubmitting = false;
@@ -14730,11 +14748,10 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
     function isMarkStillOnPage(mark) {
       return findMarkIndex(mark) !== -1;
     }
-    function recordIndexedTokens() {
+    function* countIndexedTokens() {
       const scope = tokenScope();
       const liveElements = /* @__PURE__ */ new Set();
       const occurrences = /* @__PURE__ */ new Map();
-      let changed = false;
       for (const record of turnTextIndex.getRecords()) {
         liveElements.add(record.element);
         const text = record.text;
@@ -14745,6 +14762,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
         occurrences.set(baseMark, occurrence + 1);
         const mark = baseMark + "#" + occurrence;
         if (tokenLedger[scope]?.entries[mark]?.settled === true) continue;
+        yield;
         const provisional = provisionalMarks.get(record.element);
         if (provisional !== void 0 && provisional.mark === mark) {
           if (provisional.text === text) continue;
@@ -14762,7 +14780,6 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
             Date.now()
           );
           scheduleMessageSettle(scope, mark);
-          changed = true;
           continue;
         }
         if (provisional !== void 0) {
@@ -14783,16 +14800,58 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
         );
         provisionalMarks.set(record.element, { scope, mark, text, counter });
         scheduleMessageSettle(scope, mark);
-        changed = true;
       }
       for (const element of Array.from(provisionalMarks.keys())) {
         if (!liveElements.has(element)) dropProvisionalMark(element);
       }
-      if (!changed) return;
-      const totals = sumConversationTokens(tokenLedger[scope]);
-      state.tokenInput = totals.inputTokens;
-      state.tokenOutput = totals.outputTokens;
-      scheduleTokenLedgerSave();
+    }
+    function cancelTokenCounting() {
+      if (tokenCountTimer !== null) window.clearTimeout(tokenCountTimer);
+      if (tokenCountFrame !== null) window.cancelAnimationFrame(tokenCountFrame);
+      tokenCountTimer = null;
+      tokenCountFrame = null;
+      tokenCountJob = null;
+      tokenCountAgain = false;
+    }
+    function runTokenCountFrame() {
+      tokenCountFrame = null;
+      if (isEngineDormant()) return;
+      tokenCountJob ?? (tokenCountJob = countIndexedTokens());
+      const startedAt = performance.now();
+      for (let count = 0; count < TOKEN_COUNT_SLICE; count++) {
+        if (tokenCountJob.next().done) {
+          tokenCountJob = null;
+          break;
+        }
+        if (performance.now() - startedAt >= TEXT_INDEX_FRAME_BUDGET) break;
+      }
+      const previousInput = state.tokenInput;
+      const previousOutput = state.tokenOutput;
+      restoreTokenTotals();
+      if (state.tokenInput !== previousInput || state.tokenOutput !== previousOutput) {
+        scheduleTokenLedgerSave();
+        hud?.updateHudDashboard();
+      }
+      if (tokenCountJob !== null || tokenCountAgain) {
+        if (tokenCountJob === null) tokenCountAgain = false;
+        tokenCountFrame = window.requestAnimationFrame(runTokenCountFrame);
+      }
+    }
+    function recordIndexedTokens() {
+      if (tokenCountJob !== null) {
+        tokenCountAgain = true;
+        return;
+      }
+      if (tokenCountFrame !== null || tokenCountTimer !== null) return;
+      const delay = tokenCountNotBefore - performance.now();
+      if (delay > 0) {
+        tokenCountTimer = window.setTimeout(() => {
+          tokenCountTimer = null;
+          tokenCountFrame = window.requestAnimationFrame(runTokenCountFrame);
+        }, delay);
+        return;
+      }
+      tokenCountFrame = window.requestAnimationFrame(runTokenCountFrame);
     }
     function runTextIndexFrame() {
       if (isEngineDormant()) return;
@@ -14913,6 +14972,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
       }, TURN_DISCOVERY_RETRY_INTERVAL);
     }
     function resetTurnIndexForNavigation() {
+      cancelTokenCounting();
       invalidateActiveTurnSelectorGroup();
       pendingCapsuleTurns.clear();
       if (capsuleFrame !== null) {
@@ -15028,6 +15088,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
       });
     }
     function teardownEngine() {
+      cancelTokenCounting();
       newChatLock.deactivate();
       takeoverArmed = false;
       forgetTakeoverIntent();
@@ -15193,6 +15254,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
       if (isEngineActive()) return;
       if (isAuthOrRedirectRoute()) return;
       setEngineActive(true);
+      tokenCountNotBefore = performance.now() + TOKEN_COUNT_START_DELAY;
       loadSavedConfig(state);
       restoreTokenTotals();
       injectStyles();
