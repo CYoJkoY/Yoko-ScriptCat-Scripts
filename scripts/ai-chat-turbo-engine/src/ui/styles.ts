@@ -326,11 +326,11 @@ const BASE_ENGINE_CSS = `
       contain-intrinsic-size: auto var(--turbo-cached-h, 120px) !important;
       /* 占位区可点击恢复：用不占地布局的 outline + 斜纹做可见提示 */
       cursor: pointer !important;
-      outline: 1px dashed rgba(153, 166, 161, 0.45) !important;
+      outline: 1px dashed rgba(148, 163, 184, 0.4) !important;
       outline-offset: -1px !important;
       background-image: repeating-linear-gradient(
         45deg,
-        rgba(153, 166, 161, 0.06) 0 6px,
+        rgba(148, 163, 184, 0.06) 0 6px,
         transparent 6px 14px
       ) !important;
     }
@@ -346,10 +346,13 @@ const BASE_ENGINE_CSS = `
       min-height: 38px !important;
       padding: 5px 8px 5px 12px !important;
       margin: 14px 0 8px !important;
-      background: #111619 !important;
-      border: 1px solid rgba(153, 166, 161, 0.16) !important;
-      border-radius: 10px !important;
-      box-shadow: 0 5px 16px rgba(0, 0, 0, 0.14) !important;
+      background:
+        repeating-linear-gradient(90deg, rgba(148, 163, 184, 0.035) 0 1px, transparent 1px 8px),
+        #0e1114 !important;
+      border: 1px solid rgba(148, 163, 184, 0.16) !important;
+      border-left: 2px solid rgba(244, 182, 74, 0.72) !important;
+      border-radius: 6px !important;
+      box-shadow: 0 5px 16px rgba(0, 0, 0, 0.2) !important;
       position: relative !important;
       z-index: 10 !important;
       transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
@@ -365,8 +368,8 @@ const BASE_ENGINE_CSS = `
     }
 
     .ai-turbo-code-bar:hover {
-      border-color: rgba(101, 210, 164, 0.3) !important;
-      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18) !important;
+      border-color: rgba(244, 182, 74, 0.34) !important;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22) !important;
     }
 
     .ai-turbo-code-bar-meta {
@@ -380,11 +383,14 @@ const BASE_ENGINE_CSS = `
 
     .ai-turbo-code-lang {
       font-weight: 700 !important;
-      color: #72d6ab !important;
+      color: #f4b64a !important;
+      letter-spacing: 0.06em !important;
+      text-transform: uppercase !important;
     }
 
     .ai-turbo-code-lines {
-      color: #94a3b8 !important;
+      color: #8d97a2 !important;
+      font-variant-numeric: tabular-nums !important;
     }
 
     @keyframes ai-turbo-pulse {
@@ -397,7 +403,7 @@ const BASE_ENGINE_CSS = `
       display: inline-flex !important;
       align-items: center !important;
       gap: 4px !important;
-      color: #34d399 !important;
+      color: #f4b64a !important;
       font-weight: 700 !important;
       animation: ai-turbo-pulse 1.3s infinite ease-in-out !important;
     }
@@ -413,20 +419,21 @@ const BASE_ENGINE_CSS = `
     .ai-turbo-code-copy {
       appearance: none !important;
       background: rgba(255, 255, 255, 0.035) !important;
-      border: 1px solid rgba(153, 166, 161, 0.14) !important;
-      color: #c9d2ce !important;
+      border: 1px solid rgba(148, 163, 184, 0.16) !important;
+      color: #c5ccd3 !important;
       padding: 5px 9px !important;
-      border-radius: 7px !important;
-      font: 600 10.5px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+      border-radius: 4px !important;
+      font: 600 10.5px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace !important;
+      letter-spacing: 0.03em !important;
       cursor: pointer !important;
       transition: all 120ms ease !important;
     }
 
     .ai-turbo-code-toggle:hover,
     .ai-turbo-code-copy:hover {
-      background: rgba(101, 210, 164, 0.08) !important;
-      color: #72d6ab !important;
-      border-color: rgba(101, 210, 164, 0.28) !important;
+      background: rgba(244, 182, 74, 0.08) !important;
+      color: #f4b64a !important;
+      border-color: rgba(244, 182, 74, 0.32) !important;
     }
 
     .ai-turbo-code-target {
@@ -478,14 +485,16 @@ const BASE_ENGINE_CSS = `
       gap: 7px !important;
       padding: 8px !important;
       box-sizing: border-box !important;
-      background: rgba(14, 18, 20, 0.985) !important;
-      border: 1px solid rgba(153, 166, 161, 0.19) !important;
-      border-left: 2px solid rgba(101, 210, 164, 0.72) !important;
-      border-radius: 12px !important;
+      background:
+        repeating-linear-gradient(0deg, rgba(148, 163, 184, 0.035) 0 1px, transparent 1px 10px),
+        rgba(13, 15, 18, 0.99) !important;
+      border: 1px solid rgba(148, 163, 184, 0.18) !important;
+      border-left: 2px solid rgba(244, 182, 74, 0.8) !important;
+      border-radius: 6px !important;
       box-shadow:
-        0 16px 36px rgba(0, 0, 0, 0.28),
-        0 4px 10px rgba(0, 0, 0, 0.18) !important;
-      color: #e7eeea !important;
+        0 16px 36px rgba(0, 0, 0, 0.34),
+        0 4px 10px rgba(0, 0, 0, 0.2) !important;
+      color: #d7dde3 !important;
       pointer-events: auto !important;
       opacity: 0 !important;
       visibility: hidden !important;
@@ -529,15 +538,17 @@ const BASE_ENGINE_CSS = `
       display: inline-flex !important;
       align-items: center !important;
       justify-content: center !important;
-      color: #72d6ab !important;
-      border: 1px solid rgba(101, 210, 164, 0.22) !important;
-      border-radius: 6px !important;
-      background: rgba(101, 210, 164, 0.07) !important;
+      color: #f4b64a !important;
+      border: 1px solid rgba(244, 182, 74, 0.24) !important;
+      border-radius: 3px !important;
+      background: rgba(244, 182, 74, 0.07) !important;
     }
 
     .ai-turbo-vf-heading-title {
-      font: 650 11px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
-      color: #e7eeea !important;
+      font: 700 10.5px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace !important;
+      letter-spacing: 0.08em !important;
+      text-transform: uppercase !important;
+      color: #d7dde3 !important;
     }
 
     .ai-turbo-vf-heading-count {
@@ -547,16 +558,17 @@ const BASE_ENGINE_CSS = `
       align-items: center !important;
       justify-content: center !important;
       padding: 0 5px !important;
-      border-radius: 6px !important;
-      background: rgba(101, 210, 164, 0.09) !important;
-      color: #72d6ab !important;
+      border-radius: 3px !important;
+      background: rgba(244, 182, 74, 0.09) !important;
+      color: #f4b64a !important;
       font: 700 9px/1 ui-monospace, SFMono-Regular, Menlo, monospace !important;
+      font-variant-numeric: tabular-nums !important;
     }
 
     .ai-turbo-vf-heading-hint {
       flex: 0 0 auto !important;
-      color: #69756f !important;
-      font: 9.5px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+      color: #646e79 !important;
+      font: 9.5px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace !important;
     }
 
     .ai-turbo-vf-header-actions {
@@ -571,19 +583,20 @@ const BASE_ENGINE_CSS = `
       -webkit-appearance: none !important;
       flex: 0 0 auto !important;
       padding: 3px 8px !important;
-      border: 1px solid rgba(101, 210, 164, 0.28) !important;
-      border-radius: 999px !important;
-      background: rgba(101, 210, 164, 0.07) !important;
-      color: #86d8b4 !important;
-      font: 600 10px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+      border: 1px solid rgba(244, 182, 74, 0.3) !important;
+      border-radius: 3px !important;
+      background: rgba(244, 182, 74, 0.07) !important;
+      color: #f2c879 !important;
+      font: 600 10px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace !important;
+      letter-spacing: 0.03em !important;
       cursor: pointer !important;
     }
 
     .ai-turbo-vf-convert-composer:hover,
     .ai-turbo-vf-convert-composer:focus-visible {
-      border-color: rgba(101, 210, 164, 0.55) !important;
-      background: rgba(101, 210, 164, 0.14) !important;
-      color: #d8f0e5 !important;
+      border-color: rgba(244, 182, 74, 0.55) !important;
+      background: rgba(244, 182, 74, 0.14) !important;
+      color: #ffe6b8 !important;
       outline: none !important;
     }
 
@@ -604,16 +617,16 @@ const BASE_ENGINE_CSS = `
       gap: 7px !important;
       min-height: 34px !important;
       padding: 5px 7px 5px 8px !important;
-      border: 1px solid rgba(153, 166, 161, 0.16) !important;
-      border-radius: 9px !important;
-      background: rgba(24, 29, 32, 0.96) !important;
+      border: 1px solid rgba(148, 163, 184, 0.16) !important;
+      border-radius: 4px !important;
+      background: rgba(20, 23, 27, 0.97) !important;
       box-sizing: border-box !important;
       transition: background 120ms ease, border-color 120ms ease !important;
     }
 
     .ai-turbo-vf-pill:hover {
-      background: rgba(29, 35, 38, 0.98) !important;
-      border-color: rgba(101, 210, 164, 0.27) !important;
+      background: rgba(25, 29, 34, 0.99) !important;
+      border-color: rgba(244, 182, 74, 0.3) !important;
     }
 
     .ai-turbo-vf-file-icon {
@@ -623,10 +636,10 @@ const BASE_ENGINE_CSS = `
       display: inline-flex !important;
       align-items: center !important;
       justify-content: center !important;
-      color: #9eaba5 !important;
+      color: #a2acb6 !important;
       background: rgba(255, 255, 255, 0.035) !important;
-      border: 1px solid rgba(153, 166, 161, 0.13) !important;
-      border-radius: 7px !important;
+      border: 1px solid rgba(148, 163, 184, 0.13) !important;
+      border-radius: 3px !important;
     }
 
     .ai-turbo-vf-file-copy {
@@ -641,8 +654,8 @@ const BASE_ENGINE_CSS = `
       overflow: hidden !important;
       text-overflow: ellipsis !important;
       white-space: nowrap !important;
-      color: #e8eeeb !important;
-      font: 550 11px/1.25 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+      color: #e3e8ed !important;
+      font: 550 11px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace !important;
     }
 
     .ai-turbo-vf-meta {
@@ -650,7 +663,7 @@ const BASE_ENGINE_CSS = `
       overflow: hidden !important;
       text-overflow: ellipsis !important;
       white-space: nowrap !important;
-      color: #68746f !important;
+      color: #646e79 !important;
       font: 9px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace !important;
     }
 
@@ -660,12 +673,12 @@ const BASE_ENGINE_CSS = `
       align-items: center !important;
       height: 20px !important;
       padding: 0 6px !important;
-      border-radius: 5px !important;
-      background: rgba(101, 210, 164, 0.08) !important;
-      border: 1px solid rgba(101, 210, 164, 0.14) !important;
-      color: #72d6ab !important;
+      border-radius: 3px !important;
+      background: rgba(244, 182, 74, 0.08) !important;
+      border: 1px solid rgba(244, 182, 74, 0.16) !important;
+      color: #f4b64a !important;
       font: 700 8px/1 ui-monospace, SFMono-Regular, Menlo, monospace !important;
-      letter-spacing: 0.04em !important;
+      letter-spacing: 0.08em !important;
     }
 
     .ai-turbo-vf-actions {
@@ -683,9 +696,9 @@ const BASE_ENGINE_CSS = `
       justify-content: center !important;
       padding: 0 !important;
       border: 0 !important;
-      border-radius: 6px !important;
+      border-radius: 3px !important;
       background: transparent !important;
-      color: #77827d !important;
+      color: #7b8590 !important;
       cursor: pointer !important;
       transition: background 120ms ease, color 120ms ease !important;
     }
@@ -698,17 +711,17 @@ const BASE_ENGINE_CSS = `
     }
 
     .ai-turbo-vf-action-convert:hover {
-      color: #86d8b4 !important;
-      background: rgba(101, 210, 164, 0.09) !important;
+      color: #f4b64a !important;
+      background: rgba(244, 182, 74, 0.09) !important;
     }
 
     .ai-turbo-vf-action:hover {
       background: rgba(255, 255, 255, 0.055) !important;
-      color: #d8e1dc !important;
+      color: #d7dde3 !important;
     }
 
     .ai-turbo-vf-action-preview:hover {
-      color: #72d6ab !important;
+      color: #f4b64a !important;
     }
 
     .ai-turbo-vf-action-delete:hover {
@@ -726,12 +739,12 @@ const BASE_ENGINE_CSS = `
       padding: 6px 10px 6px 11px !important;
       margin: 0 !important;
       max-width: 100% !important;
-      background: #111619 !important;
-      border: 1px solid rgba(153, 166, 161, 0.18) !important;
-      border-left: 2px solid rgba(101, 210, 164, 0.7) !important;
-      border-radius: 10px !important;
-      box-shadow: 0 5px 16px rgba(0, 0, 0, 0.16) !important;
-      color: #e7eeea !important;
+      background: #0e1114 !important;
+      border: 1px solid rgba(148, 163, 184, 0.18) !important;
+      border-left: 2px solid rgba(244, 182, 74, 0.76) !important;
+      border-radius: 5px !important;
+      box-shadow: 0 5px 16px rgba(0, 0, 0, 0.2) !important;
+      color: #d7dde3 !important;
       font: inherit !important;
       text-align: left !important;
       cursor: pointer !important;
@@ -744,7 +757,7 @@ const BASE_ENGINE_CSS = `
     .ai-turbo-chat-capsule-icon {
       flex: 0 0 auto !important;
       display: inline-flex !important;
-      color: #72d6ab !important;
+      color: #f4b64a !important;
     }
 
     .ai-turbo-chat-capsule-name {
@@ -753,16 +766,16 @@ const BASE_ENGINE_CSS = `
       overflow: hidden !important;
       text-overflow: ellipsis !important;
       white-space: nowrap !important;
-      color: #f1f5f9 !important;
+      color: #e8edf2 !important;
       font: 600 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace !important;
     }
 
     .ai-turbo-chat-capsule-meta {
       flex: 0 0 auto !important;
       padding: 2px 6px !important;
-      border-radius: 4px !important;
-      background: rgba(101, 210, 164, 0.12) !important;
-      color: #72d6ab !important;
+      border-radius: 3px !important;
+      background: rgba(244, 182, 74, 0.12) !important;
+      color: #f4b64a !important;
       font: 10px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace !important;
       white-space: nowrap !important;
     }
@@ -770,8 +783,8 @@ const BASE_ENGINE_CSS = `
     .ai-turbo-chat-capsule-action {
       flex: 0 0 auto !important;
       padding-left: 8px !important;
-      border-left: 1px solid rgba(153, 166, 161, 0.16) !important;
-      color: #9fb3ab !important;
+      border-left: 1px solid rgba(148, 163, 184, 0.16) !important;
+      color: #98a5b1 !important;
       font: 600 11px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
       white-space: nowrap !important;
     }
@@ -828,36 +841,37 @@ const BASE_ENGINE_CSS = `
       margin: 0 !important;
       padding: 3px 8px !important;
       background: transparent !important;
-      border: 1px solid rgba(153, 166, 161, 0.2) !important;
-      border-radius: 999px !important;
-      color: #9fb3ab !important;
-      font: 600 11px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+      border: 1px solid rgba(148, 163, 184, 0.2) !important;
+      border-radius: 3px !important;
+      color: #98a5b1 !important;
+      font: 600 10.5px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace !important;
+      letter-spacing: 0.03em !important;
       cursor: pointer !important;
       user-select: none !important;
     }
 
     .ai-turbo-chat-file-toggle:hover,
     .ai-turbo-chat-file-toggle:focus-visible {
-      border-color: rgba(101, 210, 164, 0.45) !important;
-      color: #d8e1dc !important;
+      border-color: rgba(244, 182, 74, 0.45) !important;
+      color: #e8edf2 !important;
       outline: none !important;
     }
 
     .ai-turbo-chat-file-toggle:focus-visible {
-      box-shadow: 0 0 0 2px rgba(101, 210, 164, 0.4) !important;
+      box-shadow: 0 0 0 2px rgba(244, 182, 74, 0.4) !important;
     }
 
     .ai-turbo-chat-capsule:hover,
     .ai-turbo-chat-capsule:focus-visible {
-      border-color: rgba(101, 210, 164, 0.42) !important;
-      background: #161d21 !important;
+      border-color: rgba(244, 182, 74, 0.42) !important;
+      background: #14181c !important;
       outline: none !important;
     }
 
     .ai-turbo-chat-capsule:focus-visible {
       box-shadow:
-        0 0 0 2px rgba(101, 210, 164, 0.45),
-        0 5px 16px rgba(0, 0, 0, 0.16) !important;
+        0 0 0 2px rgba(244, 182, 74, 0.45),
+        0 5px 16px rgba(0, 0, 0, 0.2) !important;
     }
 
     .ai-turbo-modal-backdrop {
@@ -882,11 +896,11 @@ const BASE_ENGINE_CSS = `
       max-height: 86vh !important;
       overflow: hidden !important;
       box-sizing: border-box !important;
-      background: #0d121c !important;
-      border: 1px solid rgba(101, 210, 164, 0.32) !important;
-      border-radius: 14px !important;
+      background: #0d1013 !important;
+      border: 1px solid rgba(244, 182, 74, 0.3) !important;
+      border-radius: 8px !important;
       box-shadow: 0 24px 60px rgba(0, 0, 0, 0.85) !important;
-      color: #cbd5e1 !important;
+      color: #c5ccd3 !important;
       font: 12px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
     }
 
@@ -897,8 +911,8 @@ const BASE_ENGINE_CSS = `
       justify-content: space-between !important;
       gap: 12px !important;
       padding: 12px 14px 12px 18px !important;
-      border-bottom: 1px solid rgba(153, 166, 161, 0.15) !important;
-      background: rgba(18, 24, 38, 0.98) !important;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.15) !important;
+      background: rgba(16, 19, 23, 0.98) !important;
     }
 
     .ai-turbo-text-preview-heading {
@@ -913,13 +927,13 @@ const BASE_ENGINE_CSS = `
       overflow: hidden !important;
       text-overflow: ellipsis !important;
       white-space: nowrap !important;
-      color: #f8fafc !important;
+      color: #f2f5f8 !important;
       font: 600 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace !important;
     }
 
     .ai-turbo-text-preview-meta {
       flex: 0 0 auto !important;
-      color: #72d6ab !important;
+      color: #f4b64a !important;
       font: 10.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace !important;
       white-space: nowrap !important;
     }
@@ -948,8 +962,10 @@ const BASE_ENGINE_CSS = `
       margin: 0 !important;
       padding: 16px !important;
       overflow: auto !important;
-      background: rgba(5, 8, 15, 0.7) !important;
-      color: #cbd5e1 !important;
+      background:
+        repeating-linear-gradient(0deg, rgba(148, 163, 184, 0.03) 0 1px, transparent 1px 22px),
+        rgba(6, 8, 10, 0.72) !important;
+      color: #c5ccd3 !important;
       font: 12px/1.65 ui-monospace, SFMono-Regular, Menlo, monospace !important;
       white-space: pre-wrap !important;
       overflow-wrap: anywhere !important;
@@ -964,8 +980,8 @@ const BASE_ENGINE_CSS = `
       justify-content: space-between !important;
       gap: 12px !important;
       padding: 10px 14px 10px 18px !important;
-      border-top: 1px solid rgba(153, 166, 161, 0.15) !important;
-      background: rgba(18, 24, 38, 0.98) !important;
+      border-top: 1px solid rgba(148, 163, 184, 0.15) !important;
+      background: rgba(16, 19, 23, 0.98) !important;
     }
 
     .ai-turbo-text-preview-info {
@@ -973,8 +989,8 @@ const BASE_ENGINE_CSS = `
       overflow: hidden !important;
       text-overflow: ellipsis !important;
       white-space: nowrap !important;
-      color: #64748b !important;
-      font: 11px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+      color: #646e79 !important;
+      font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace !important;
     }
 
     .ai-turbo-text-preview-actions {
@@ -988,18 +1004,18 @@ const BASE_ENGINE_CSS = `
       appearance: none !important;
       -webkit-appearance: none !important;
       padding: 5px 12px !important;
-      border: 1px solid rgba(153, 166, 161, 0.2) !important;
-      border-radius: 7px !important;
+      border: 1px solid rgba(148, 163, 184, 0.2) !important;
+      border-radius: 4px !important;
       background: rgba(255, 255, 255, 0.06) !important;
-      color: #e2e8f0 !important;
-      font: 11px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+      color: #d7dde3 !important;
+      font: 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace !important;
       cursor: pointer !important;
       white-space: nowrap !important;
     }
 
     .ai-turbo-text-preview-action:hover {
-      border-color: rgba(101, 210, 164, 0.36) !important;
-      color: #72d6ab !important;
+      border-color: rgba(244, 182, 74, 0.36) !important;
+      color: #f4b64a !important;
     }
 
     @media (prefers-reduced-motion: reduce) {
