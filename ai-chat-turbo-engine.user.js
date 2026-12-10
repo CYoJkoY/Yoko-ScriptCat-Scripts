@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.28
+// @version      0.23.29
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -181,7 +181,11 @@
     "[role='navigation']",
     "#app-shell-sidebar",
     "[data-testid*='sidebar' i]",
-    "[class*='sidebar' i]"
+    // ChatGPT's main column carries layout CSS variables such as
+    // `--sidebar-width` in its class attribute, so a substring match would
+    // treat the whole conversation area as navigation chrome. Only class
+    // tokens that name the sidebar itself count.
+    "[class~='sidebar' i]"
   ].join(", ");
   var CHOICE_OPTION_SELECTOR = "[aria-checked], [aria-selected], [role='menuitemradio'], [role='radio'], [role='option'], [role='menuitem'], button, a";
   var CHOICE_RADIO_SELECTOR = "[aria-checked], [aria-selected], [role='menuitemradio'], [role='radio']";
@@ -13621,7 +13625,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.28";
+    const VERSION = "0.23.29";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
