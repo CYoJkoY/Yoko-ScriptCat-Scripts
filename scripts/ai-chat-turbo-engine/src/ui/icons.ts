@@ -2,7 +2,7 @@ export function createUiIcon(
   name: "file" | "eye" | "close" | "bolt" | "minus" | "plus",
   size = 14,
 ): SVGSVGElement {
-  const paths = {
+  const shapes = {
     file: [
       "M13 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9.5z",
       "M13 3.5v4a2 2 0 0 0 2 2h4",
@@ -13,7 +13,7 @@ export function createUiIcon(
       "M14.5 12a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z",
     ],
     close: ["M7 7l10 10M17 7L7 17"],
-    bolt: ["M13.5 3.5L5 13h6l-.5 7.5L19 11h-6z"],
+    bolt: ["M13.2 2.5L5.2 13.4h5.6l-.9 8.1 8-11h-5.6z"],
     minus: ["M5 12h14"],
     plus: ["M12 5v14M5 12h14"],
   };
@@ -30,7 +30,14 @@ export function createUiIcon(
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
 
-  for (const pathData of paths[name] || []) {
+  const paths = shapes[name] || [];
+  // The bolt reads as a solid mark: a 2px outline collapses at 13-14px.
+  if (name === "bolt") {
+    svg.setAttribute("fill", "currentColor");
+    svg.setAttribute("stroke", "none");
+  }
+
+  for (const pathData of paths) {
     const path = document.createElementNS(
       "http://www.w3.org/2000/svg",
       "path",
