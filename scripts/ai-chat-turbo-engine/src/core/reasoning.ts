@@ -88,11 +88,8 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
 
   let reasoningStatusNode: HTMLElement | null = null;
   let reasoningDiagnosticsNode: HTMLElement | null = null;
-  // The last restore outcome, kept apart from the record itself so the
-  // status line can explain "recorded but not applied here" instead of
-  // silently looking like nothing happened.
   let reasoningRestoreDetail: {
-    tone: "ok" | "missing" | "timeout" | "incompatible" | "off";
+    tone: "ok" | "missing" | "busy" | "timeout" | "incompatible" | "unconfirmed";
     text: string;
   } | null = null;
   let lastRestoreSummary = "";
@@ -120,6 +117,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   let reasoningSettleTimer = 0;
   const toggleRecordTimers: number[] = [];
   let toggleRecordToken = 0;
+  let labelActivatedInput: { input: HTMLInputElement; at: number } | null = null;
   let chatGptToggleBefore: {
     control: HTMLElement;
     key: string;
@@ -146,25 +144,31 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   const DETAIL_TEXT = {
     ok: "已还原",
     missing: "已记录，本页没找到可还原的控件",
+    busy: "还原进行中，稍后重试",
     timeout: "还原超时",
     incompatible: "记录与当前页面不兼容",
+    unconfirmed: "已尝试还原，未能确认生效",
   } as const;
 
   function setRestoreDetail(
-    tone: "ok" | "missing" | "timeout" | "incompatible" | "off",
+    tone: "ok" | "missing" | "busy" | "timeout" | "incompatible" | "unconfirmed",
     text?: string,
   ): void {
     reasoningRestoreDetail = {
       tone,
-      text: text ?? (tone === "off" ? "已关闭" : DETAIL_TEXT[tone]),
+      text: text ?? DETAIL_TEXT[tone],
     };
     renderReasoningStatus();
   }
 
   function restoreDetailSuffix(): string {
     if (!reasoningRestoreDetail) return "";
-    if (reasoningRestoreDetail.tone === "ok") return "";
     return ` · ${reasoningRestoreDetail.text}`;
+  }
+
+  function markRecorded(): void {
+    reasoningRestoreDetail = null;
+    renderReasoningStatus();
   }
 
   function setReasoningPending(value: boolean): void {
@@ -220,8 +224,6 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     const visible = String(control.innerText || "")
       .replace(/\s+/g, " ")
       .trim();
-    // A native checkbox carries no text of its own; the wrapping label is
-    // what the user reads and what the record should be matched by.
     const labels =
       control instanceof HTMLInputElement
         ? Array.from(control.labels ?? [], (label) => label.textContent || "")
@@ -324,6 +326,9 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     correctedToggleAttempts.clear();
     chatGptToggleAttempts.clear();
     choiceRestoreAttempts.clear();
+    reasoningRestoreDetail = null;
+    lastRestoreSummary = "";
+    renderReasoningStatus();
   }
 
   function clickControlOnce(control: HTMLElement): boolean {
@@ -373,7 +378,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     control: HTMLElement,
     desired: boolean,
     token: number,
-    done: () => void,
+    done: (applied: boolean) => void,
   ): void {
     let attempts = 0;
     const check = (): void => {
@@ -381,9 +386,14 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       if (restoreIsStale(token)) return;
       attempts += 1;
       const current = controlOnState(control);
-      if (current === desired || attempts >= 8 || !control.isConnected) {
+      if (current === desired) {
         applyingReasoning = false;
-        done();
+        done(true);
+        return;
+      }
+      if (attempts >= 8 || !control.isConnected) {
+        applyingReasoning = false;
+        done(false);
         return;
       }
       reasoningSettleTimer = window.setTimeout(check, 100);
@@ -394,24 +404,29 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   function settleChatGptToggle(
     control: HTMLElement,
     saved: ReasoningRecord,
-    done: (found: boolean) => void,
+    done: (result: "applied" | "unconfirmed" | "missing") => void,
   ): void {
     const token = restoreToken;
-    const finish = (found: boolean): void => {
+    const finish = (result: "applied" | "unconfirmed" | "missing"): void => {
       window.clearTimeout(reasoningSettleTimer);
       reasoningSettleTimer = 0;
       chatGptToggleCheck = null;
       applyingReasoning = false;
-      done(found);
+      done(result);
     };
     chatGptToggleCheck = () => {
       if (restoreIsStale(token)) return;
       const current = control.isConnected ? control : findRememberedControl(saved);
-      if (current && controlOnState(current) === saved.on) finish(true);
-      else if (current && current !== control) finish(false);
+      if (!current) return;
+      if (controlOnState(current) === saved.on) finish("applied");
+      else if (current !== control) finish("unconfirmed");
     };
     reasoningSettleTimer = window.setTimeout(() => {
-      if (!restoreIsStale(token)) finish(control.isConnected);
+      if (restoreIsStale(token)) return;
+      const current = control.isConnected ? control : findRememberedControl(saved);
+      if (!current) finish("missing");
+      else if (controlOnState(current) === saved.on) finish("applied");
+      else finish("unconfirmed");
     }, CHATGPT_TOGGLE_SETTLE_MS);
     chatGptToggleCheck();
   }
@@ -862,12 +877,8 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   function restoreChatGptChoice(
     saved: ReasoningRecord,
     trigger: HTMLElement,
-    done: () => void,
+    done: (applied: boolean) => void,
   ): void {
-    if (ownedChatGptMenu(trigger) && trigger.getAttribute("aria-expanded") === "true") {
-      done();
-      return;
-    }
     const token = beginRestore();
     const path = saved.path ?? [];
     const visit = (opener: HTMLElement, depth: number): void => {
@@ -886,11 +897,43 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
             visit(row, depth + 1);
             return;
           }
-          if (row && choiceRowIsSelected(row) !== true) clickControlOnce(interactiveTarget(row));
-          closeOpenPopup(trigger, token);
-          stopChatGptMenuFocusGuard();
-          applyingReasoning = false;
-          done();
+          if (!row) {
+            closeOpenPopup(trigger, token);
+            stopChatGptMenuFocusGuard();
+            applyingReasoning = false;
+            done(false);
+            return;
+          }
+          if (choiceRowIsSelected(row) === true) {
+            closeOpenPopup(trigger, token);
+            stopChatGptMenuFocusGuard();
+            applyingReasoning = false;
+            done(true);
+            return;
+          }
+          clickControlOnce(interactiveTarget(row));
+          const confirm = (retry: boolean): void => {
+            if (restoreIsStale(token)) return;
+            const menu = ownedChatGptMenu(trigger);
+            const current = row.isConnected
+              ? row
+              : menu
+                ? findExactChoiceRow(menu, saved.option ?? "")
+                : null;
+            const applied =
+              choiceRowSelected(row) === true ||
+              (current !== null && choiceRowIsSelected(current) === true) ||
+              choiceLooksApplied(saved, trigger);
+            if (applied || !retry) {
+              closeOpenPopup(trigger, token);
+              stopChatGptMenuFocusGuard();
+              applyingReasoning = false;
+              done(applied);
+              return;
+            }
+            queueMicrotask(() => confirm(false));
+          };
+          confirm(true);
         },
       });
     };
@@ -941,7 +984,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       if (choiceRowSelected(row) !== true && choiceRowSelected(currentRow) !== true && !labelChanged) return;
       stop();
       writeReasoningRecord(labelChanged ? { ...record, resultLabel: label } : record);
-      renderReasoningStatus();
+      markRecorded();
     }
     cancelChatGptChoiceRecord = stop;
     const changes = {
@@ -1277,6 +1320,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   function cancelToggleRecord(): void {
     toggleRecordToken += 1;
     chatGptToggleBefore = null;
+    labelActivatedInput = null;
     for (const timer of toggleRecordTimers.splice(0)) window.clearTimeout(timer);
   }
 
@@ -1301,7 +1345,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       const saved = readReasoningRecord(undefined, "toggle");
       if (saved?.key !== identity.key || saved?.label !== identity.label || saved?.on !== on) {
         writeReasoningRecord({ ...identity, on, ts: Date.now() });
-        renderReasoningStatus();
+        markRecorded();
       }
       if (chatGpt) cancelToggleRecord();
     };
@@ -1353,7 +1397,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       return true;
     }
     writeReasoningRecord(record);
-    renderReasoningStatus();
+    markRecorded();
     captureChoiceResult(trigger, record);
     return true;
   }
@@ -1371,8 +1415,6 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   }
 
   function reasoningClickControl(target: Element): HTMLElement | null {
-    // A native checkbox is often clicked through its wrapping label.
-    // Resolve that to the real input so its checked state can be read.
     const labelledInput = (label: HTMLLabelElement | null): HTMLElement | null => {
       const control = label?.control;
       if (
@@ -1417,6 +1459,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     const control = reasoningClickControl(target);
     if (!control || isNavigationControl(control) || !isReasoningControl(control) ||
       !chatGptComposer()?.contains(control)) return;
+    if (labelActivatedInput?.input === control) labelActivatedInput = null;
     const on = explicitToggleState(control);
     if (on === null) return;
     chatGptToggleBefore = {
@@ -1478,14 +1521,13 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (isChatGptHost()) {
       if (!chatGptComposer()?.contains(control) || !keywordMatch) return;
       if (explicitToggleState(control) !== null) {
-        // Clicking a native label dispatches a label click followed by the
-        // synthesized input click. The first event has the pre-toggle state;
-        // do not cancel that sampling window on the second event.
         if (
           target instanceof HTMLInputElement &&
           target === control &&
-          toggleRecordTimers.length > 0
+          labelActivatedInput?.input === target &&
+          startedAt - labelActivatedInput.at <= 1000
         ) {
+          labelActivatedInput = null;
           return;
         }
         const before = chatGptToggleBefore;
@@ -1497,6 +1539,10 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
         stopReasoningRestore();
         reasoningMenuTrigger = null;
         observeToggleResult(control, initialState);
+        labelActivatedInput =
+          target.closest("label") && control instanceof HTMLInputElement
+            ? { input: control, at: startedAt }
+            : null;
         return;
       }
       if (!hasPopupSemantics(control)) return;
@@ -1538,7 +1584,10 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   }
 
   function renderReasoningStatus(): void {
-    if (!reasoningStatusNode) return;
+    if (!reasoningStatusNode) {
+      renderDiagnostics();
+      return;
+    }
     reasoningStatusNode.textContent = "";
     if (!state.rememberReasoning) {
       reasoningStatusNode.textContent = "推理记忆：已关闭";
@@ -1550,6 +1599,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       if (!saved) {
         reasoningStatusNode.textContent =
           "推理记忆：未记录（在模型菜单里选择模型或模式即可）";
+        renderDiagnostics();
         return;
       }
       const shown = [saved.model, saved.mode].filter(Boolean).join(" + ");
@@ -1668,10 +1718,6 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     return visible.find(isReasoningControl) || null;
   }
 
-  /**
-   * Read-only snapshot for the advanced panel: it explains what the recorder
-   * can see right now without changing any record or clicking the host page.
-   */
   function diagnosticsLines(): string[] {
     const host = isChatGptHost()
       ? "ChatGPT"
@@ -2413,7 +2459,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       return;
     }
     writeYuanbaoSelectionRecord(next);
-    renderReasoningStatus();
+    markRecorded();
   }
 
   function handleYuanbaoSelectionClick(target: Element): boolean {
@@ -2468,21 +2514,28 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     return true;
   }
 
+  type RestoreOutcome =
+    | "applied"
+    | "unconfirmed"
+    | "missing"
+    | "incompatible"
+    | "retry";
+
   function applyReasoningRecord(
     saved: ReasoningRecord,
-    done: (found: boolean) => void,
+    done: (outcome: RestoreOutcome) => void,
   ): void {
     if (saved.mode === "toggle" && typeof saved.on !== "boolean") {
-      done(true);
+      done("incompatible");
       return;
     }
     const control = findRememberedControl(saved);
     if (!control) {
-      done(false);
+      done("missing");
       return;
     }
     if (applyingReasoning) {
-      done(false);
+      done("retry");
       return;
     }
     const stableKey = controlKey(control);
@@ -2502,60 +2555,66 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
 
     if (saved.mode === "choice" && saved.option) {
       if (choiceLooksApplied(saved, control)) {
-        done(true);
+        done("applied");
         return;
       }
       const attemptKey = choiceAttemptKey(control, saved);
       const attempts = choiceRestoreAttempts.get(attemptKey) ?? 0;
       if (attempts >= 2) {
-        // A record that cannot be applied twice will not start working on the
-        // next poll; keep the menu closed instead of flashing it forever.
-        done(true);
+        done("unconfirmed");
         return;
       }
       choiceRestoreAttempts.set(attemptKey, attempts + 1);
       if (chatGpt) {
-        restoreChatGptChoice(saved, control, () => done(true));
+        restoreChatGptChoice(saved, control, (applied) =>
+          done(applied ? "applied" : "unconfirmed"),
+        );
         return;
       }
       const token = beginRestore();
       // Retry only transient failures; an unavailable saved option cannot appear later.
       const restore = Array.isArray(saved.path) ? restorePathChoice : restoreChoice;
       restore(saved, control, (ok: boolean, conclusive: boolean): void => {
-        // Retrying a record whose target row is missing only makes the menu flash open forever.
-        done(ok || conclusive === true || attempts + 1 >= 2);
-        if (ok || conclusive === true || attempts + 1 >= 2) restoreCoordinator.release("reasoning");
+        const settled = ok || conclusive === true || attempts + 1 >= 2;
+        done(ok ? "applied" : settled ? "unconfirmed" : "retry");
+        if (settled) restoreCoordinator.release("reasoning");
       }, token);
       return;
     }
 
     if (saved.mode !== "toggle") {
-      done(true);
+      done("incompatible");
       return;
     }
     const now = controlOnState(control);
-    if (now === null || now === (saved.on === true)) {
-      done(true);
+    if (now === (saved.on === true)) {
+      done("applied");
+      return;
+    }
+    if (now === null) {
+      done("unconfirmed");
       return;
     }
     const desired = saved.on === true;
     const attemptKey = toggleAttemptKey(control, desired);
     if (!takeToggleRestoreAttempt(control, attemptKey)) {
-      done(true);
+      done("unconfirmed");
       return;
     }
     const token = beginRestore();
     applyingReasoning = true;
     if (!clickControlOnce(control)) {
       applyingReasoning = false;
-      done(true);
+      done("unconfirmed");
       return;
     }
     if (chatGpt) {
-      settleChatGptToggle(control, saved, done);
+      settleChatGptToggle(control, saved, (result) => done(result));
       return;
     }
-    settleToggleCorrection(control, desired, token, () => done(true));
+    settleToggleCorrection(control, desired, token, (applied) =>
+      done(applied ? "applied" : "unconfirmed"),
+    );
   }
 
   function takeToggleRestoreAttempt(control: HTMLElement, key: string): boolean {
@@ -2592,36 +2651,39 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     reasoningRestoreRunning = true;
     reasoningRestoreRetryPending = false;
     let index = 0;
-    let allFound = true;
+    const outcomes: RestoreOutcome[] = [];
     const applyNext = (): void => {
       if (index >= records.length) {
         reasoningRestoreRunning = false;
-        if (allFound) {
-          lastRestoreSummary = records.length ? "已还原" : "没有记录";
+        const failed = outcomes.filter((outcome) => outcome !== "applied");
+        if (!failed.length) {
+          lastRestoreSummary = "已还原";
           setRestoreDetail("ok");
           finishScheduledRestore();
-        } else if (reasoningRestoreRetryPending) {
+        } else if (
+          reasoningRestoreRetryPending ||
+          failed.includes("retry")
+        ) {
+          lastRestoreSummary = "还原进行中";
+          setRestoreDetail("busy");
           queueReasoningRestore();
-        } else {
-          lastRestoreSummary = "有记录未能还原";
+        } else if (failed.includes("incompatible")) {
+          lastRestoreSummary = "记录与当前页面不兼容";
+          setRestoreDetail("incompatible");
+          finishScheduledRestore();
+        } else if (failed.includes("missing")) {
+          lastRestoreSummary = "有记录未能还原：未找到控件";
           setRestoreDetail("missing");
-          // Keep the observer alive: ChatGPT can mount the composer after the
-          // first restore pass, so a missing control is retryable rather than
-          // a terminal failure. The existing restore deadline still bounds
-          // how long we wait.
-          reasoningRestoreDone = false;
-          if (!reasoningRestoreDeadline) {
-            reasoningRestoreDeadline = window.setTimeout(() => {
-              clearReasoningRestoreTimer();
-            }, REASONING_RESTORE_TIMEOUT_MS);
-          }
-          observeReasoningRestore();
+        } else {
+          lastRestoreSummary = "有记录未能确认还原";
+          setRestoreDetail("unconfirmed");
+          finishScheduledRestore();
         }
         return;
       }
       const saved = records[index++];
-      applyReasoningRecord(saved, (found) => {
-        allFound &&= found;
+      applyReasoningRecord(saved, (outcome) => {
+        outcomes.push(outcome);
         applyNext();
       });
     };

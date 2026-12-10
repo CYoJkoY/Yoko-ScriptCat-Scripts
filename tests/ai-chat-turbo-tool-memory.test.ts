@@ -1126,6 +1126,35 @@ describe("reasoning toggle restore", () => {
         label: "思考",
         on: true,
       });
+      label.click();
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(input.checked).toBe(false);
+      expect(readReasoningRecord(undefined, "toggle")).toMatchObject({
+        label: "思考",
+        on: false,
+      });
+    } finally {
+      window.removeEventListener("click", reasoning.handleReasoningClick, true);
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
+  it("records a native checkbox clicked through a label linked by for", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/" });
+    const composer = installChatGptComposer();
+    const input = el("input", { type: "checkbox", id: "thinking-input" });
+    const label = el("label", { for: "thinking-input" }, ["思考"]);
+    composer.append(input, label);
+    const reasoning = createReasoning();
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    try {
+      label.click();
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(input.checked).toBe(true);
+      expect(readReasoningRecord(undefined, "toggle")).toMatchObject({
+        label: "思考",
+        on: true,
+      });
     } finally {
       window.removeEventListener("click", reasoning.handleReasoningClick, true);
       reasoning.clearReasoningRestoreTimer();
@@ -1158,6 +1187,48 @@ describe("reasoning toggle restore", () => {
     expect(status.textContent).toContain("Thinking");
     expect(status.textContent).toContain("没找到");
     reasoning.clearReasoningRestoreTimer();
+  });
+
+  it("does not claim a restore when the target control ignores the click", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/" });
+    const composer = installChatGptComposer();
+    const toggle = makeChatGptToggle(composer, false);
+    const status = el("div", {});
+    writeReasoningRecord({ mode: "toggle", key: "chatgpt-thinking-toggle", label: "Thinking", on: true, ts: 10 });
+    const reasoning = createReasoning();
+    reasoning.attachStatusNode(status);
+    reasoning.scheduleReasoningRestore();
+    try {
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+      expect(status.textContent).not.toContain("已还原");
+      expect(status.textContent).toContain("未能确认");
+    } finally {
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
+  it("waits for a late-mounted control without polling once the composer exists", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/c/first" });
+    const composer = installChatGptComposer();
+    writeReasoningRecord({ mode: "toggle", key: "chatgpt-thinking-toggle", label: "Thinking", on: true, ts: 10 });
+    const reasoning = createReasoning();
+    reasoning.scheduleReasoningRestore();
+    try {
+      await vi.advanceTimersByTimeAsync(50);
+      const query = vi.spyOn(document, "querySelector");
+      const queryAll = vi.spyOn(document, "querySelectorAll");
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(query).not.toHaveBeenCalled();
+      expect(queryAll).not.toHaveBeenCalled();
+
+      const toggle = makeChatGptToggle(composer, false);
+      toggle.addEventListener("click", () => toggle.setAttribute("aria-pressed", "true"));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    } finally {
+      reasoning.clearReasoningRestoreTimer();
+    }
   });
 
   it("renders a read-only diagnostics snapshot of the current page", () => {
