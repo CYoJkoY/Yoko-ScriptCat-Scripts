@@ -63,11 +63,13 @@ export interface ReasoningUtils {
   handleReasoningClick(event: MouseEvent): void;
   handleDehydratedClick(event: MouseEvent): void;
   renderReasoningStatus(): void;
+  renderDiagnostics(): void;
   applyReasoningMemory(): void;
   clearReasoningRestoreTimer(): void;
   scheduleReasoningRestore(): void;
   isRestorePending(): boolean;
   attachStatusNode(node: HTMLElement | null): void;
+  attachDiagnosticsNode(node: HTMLElement | null): void;
 }
 
 export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
@@ -85,6 +87,15 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   const restoreCoordinator = providedCoordinator ?? createRestoreCoordinator();
 
   let reasoningStatusNode: HTMLElement | null = null;
+  let reasoningDiagnosticsNode: HTMLElement | null = null;
+  // The last restore outcome, kept apart from the record itself so the
+  // status line can explain "recorded but not applied here" instead of
+  // silently looking like nothing happened.
+  let reasoningRestoreDetail: {
+    tone: "ok" | "missing" | "timeout" | "incompatible" | "off";
+    text: string;
+  } | null = null;
+  let lastRestoreSummary = "";
   let reasoningRestoreObserver: MutationObserver | null = null;
   let chatGptMenuObserver: MutationObserver | null = null;
   let chatGptMenuDeadline = 0;
@@ -132,6 +143,29 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   const REASONING_RESTORE_TIMEOUT_MS = 10000;
   const CHATGPT_MENU_TIMEOUT_MS = 1800;
   const CHATGPT_TOGGLE_SETTLE_MS = 800;
+  const DETAIL_TEXT = {
+    ok: "已还原",
+    missing: "已记录，本页没找到可还原的控件",
+    timeout: "还原超时",
+    incompatible: "记录与当前页面不兼容",
+  } as const;
+
+  function setRestoreDetail(
+    tone: "ok" | "missing" | "timeout" | "incompatible" | "off",
+    text?: string,
+  ): void {
+    reasoningRestoreDetail = {
+      tone,
+      text: text ?? (tone === "off" ? "已关闭" : DETAIL_TEXT[tone]),
+    };
+    renderReasoningStatus();
+  }
+
+  function restoreDetailSuffix(): string {
+    if (!reasoningRestoreDetail) return "";
+    if (reasoningRestoreDetail.tone === "ok") return "";
+    return ` · ${reasoningRestoreDetail.text}`;
+  }
 
   function setReasoningPending(value: boolean): void {
     restoreCoordinator.setPending("reasoning", value);
@@ -186,8 +220,18 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     const visible = String(control.innerText || "")
       .replace(/\s+/g, " ")
       .trim();
+    // A native checkbox carries no text of its own; the wrapping label is
+    // what the user reads and what the record should be matched by.
+    const labels =
+      control instanceof HTMLInputElement
+        ? Array.from(control.labels ?? [], (label) => label.textContent || "")
+            .join(" ")
+            .replace(/\s+/g, " ")
+            .trim()
+        : "";
     const raw =
       visible ||
+      labels ||
       control.getAttribute("aria-label") ||
       control.getAttribute("title") ||
       control.textContent ||
@@ -1327,10 +1371,35 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   }
 
   function reasoningClickControl(target: Element): HTMLElement | null {
+    // A native checkbox is often clicked through its wrapping label.
+    // Resolve that to the real input so its checked state can be read.
+    const labelledInput = (label: HTMLLabelElement | null): HTMLElement | null => {
+      const control = label?.control;
+      if (
+        control instanceof HTMLInputElement &&
+        (control.type === "checkbox" || control.type === "radio")
+      ) {
+        return control;
+      }
+      return (
+        label?.querySelector<HTMLElement>(
+          "input[type='checkbox'], input[type='radio']",
+        ) ?? null
+      );
+    };
+    if (target instanceof HTMLInputElement) {
+      if (target.type === "checkbox" || target.type === "radio") return target;
+    }
+    const label = target.closest("label");
+    const fromLabel = labelledInput(label);
+    if (fromLabel) return fromLabel;
     const interactive = target.closest(
       "button, [role='button'], [role='switch'], [role='checkbox'], [role='radio'], [role='menuitemradio'], [role='menuitem'], [role='option']",
     );
     const control = interactive ?? target.closest(REASONING_CONTROL_SELECTOR);
+    if (control instanceof HTMLLabelElement) {
+      return labelledInput(control) ?? control;
+    }
     return control instanceof HTMLElement ? control : null;
   }
 
@@ -1409,6 +1478,16 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (isChatGptHost()) {
       if (!chatGptComposer()?.contains(control) || !keywordMatch) return;
       if (explicitToggleState(control) !== null) {
+        // Clicking a native label dispatches a label click followed by the
+        // synthesized input click. The first event has the pre-toggle state;
+        // do not cancel that sampling window on the second event.
+        if (
+          target instanceof HTMLInputElement &&
+          target === control &&
+          toggleRecordTimers.length > 0
+        ) {
+          return;
+        }
         const before = chatGptToggleBefore;
         chatGptToggleBefore = null;
         const sameControl = before && (before.control === control ||
@@ -1463,6 +1542,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     reasoningStatusNode.textContent = "";
     if (!state.rememberReasoning) {
       reasoningStatusNode.textContent = "推理记忆：已关闭";
+      renderDiagnostics();
       return;
     }
     if (isYuanbaoHost() || readYuanbaoSelectionRecord()) {
@@ -1473,7 +1553,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
         return;
       }
       const shown = [saved.model, saved.mode].filter(Boolean).join(" + ");
-      reasoningStatusNode.textContent = `推理记忆：${shown || "未记录"} `;
+      reasoningStatusNode.textContent = `推理记忆：${shown || "未记录"}${restoreDetailSuffix()} `;
       if (yuanbaoActionStatus) {
         reasoningStatusNode.appendChild(
           el("span", {}, [`· ${yuanbaoActionStatus} `]),
@@ -1489,6 +1569,8 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
               clearYuanbaoSelectionRecord();
               clearReasoningRecord();
               yuanbaoActionStatus = "";
+              reasoningRestoreDetail = null;
+              lastRestoreSummary = "已清除记录";
               reasoningRestoreDone = true;
               renderReasoningStatus();
             },
@@ -1496,12 +1578,14 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
           ["清除"],
         ),
       );
+      renderDiagnostics();
       return;
     }
     const saved = readReasoningRecords();
     if (!saved.length) {
       reasoningStatusNode.textContent =
         "推理记忆：未记录（在页面里点一次强度/模型选项即可）";
+      renderDiagnostics();
       return;
     }
     const shown = saved.map((record) => {
@@ -1513,7 +1597,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
         ? `${record.controlLabel || "控件"} → ${pathText}${record.option}`
         : `${record.label}（${record.on ? "开" : "关"}）`;
     }).join("；");
-    reasoningStatusNode.textContent = `推理记忆：${shown} `;
+    reasoningStatusNode.textContent = `推理记忆：${shown}${restoreDetailSuffix()} `;
     reasoningStatusNode.appendChild(
       el(
         "button",
@@ -1525,12 +1609,15 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
             cancelChatGptChoiceRecord?.();
             reasoningMenuTrigger = null;
             clearReasoningRecord();
+            reasoningRestoreDetail = null;
+            lastRestoreSummary = "已清除记录";
             renderReasoningStatus();
           },
         },
         ["清除"],
       ),
     );
+    renderDiagnostics();
   }
 
   function findRememberedControl(saved: ReasoningRecord): HTMLElement | null {
@@ -1579,6 +1666,71 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       return recognizable && visible.length === 1 ? visible[0] : null;
     }
     return visible.find(isReasoningControl) || null;
+  }
+
+  /**
+   * Read-only snapshot for the advanced panel: it explains what the recorder
+   * can see right now without changing any record or clicking the host page.
+   */
+  function diagnosticsLines(): string[] {
+    const host = isChatGptHost()
+      ? "ChatGPT"
+      : isYuanbaoHost()
+        ? "元宝"
+        : hostnameMatches(location.hostname.toLowerCase(), ["gemini.google.com"])
+          ? "Gemini"
+          : location.hostname || "当前页面";
+    const enabled = state.rememberReasoning;
+    const searchRoot = isChatGptHost() ? chatGptComposer() : document.body;
+    const controls = searchRoot
+      ? Array.from(
+          searchRoot.querySelectorAll<HTMLElement>(REASONING_CONTROL_SELECTOR),
+        ).filter(
+          (node) =>
+            !node.closest(REASONING_MENU_SELECTOR) &&
+            !isInsideTurboUI(node) &&
+            !isInsideNavigationChrome(node) &&
+            !toolScope.isInside(node) &&
+            !isToolControlElement(node) &&
+            nodeVisible(node) &&
+            isReasoningControl(node),
+        )
+      : [];
+    const toggleCount = controls.filter((node) => explicitToggleState(node) !== null).length;
+    const menuCount = controls.filter((node) => hasPopupSemantics(node)).length;
+    const yuanbaoRecord = readYuanbaoSelectionRecord();
+    const genericRecords = readReasoningRecords();
+    const recordText = yuanbaoRecord
+      ? `模型/模式：${[yuanbaoRecord.model, yuanbaoRecord.mode].filter(Boolean).join(" + ") || "（空）"}`
+      : genericRecords.length
+        ? genericRecords
+            .map((record) =>
+              record.mode === "choice"
+                ? `${record.controlLabel || "控件"} → ${record.option || "（空）"}`
+                : `${record.label || "开关"}：${record.on ? "开" : "关"}`,
+            )
+            .join("；")
+        : "无";
+    return [
+      `平台：${host}`,
+      `推理记忆：${enabled ? "开启" : "关闭"}`,
+      isChatGptHost()
+        ? `输入区：${searchRoot ? "已定位" : "未找到"}`
+        : `页面：${document.readyState}`,
+      `可识别控件：${controls.length}（开关 ${toggleCount}，菜单 ${menuCount}）`,
+      `已存记录：${recordText}`,
+      `最近还原：${lastRestoreSummary || "尚未还原"}`,
+    ];
+  }
+
+  function renderDiagnostics(): void {
+    if (!reasoningDiagnosticsNode) return;
+    reasoningDiagnosticsNode.textContent = "";
+    for (const line of diagnosticsLines()) {
+      reasoningDiagnosticsNode.appendChild(
+        el("div", { className: "diagnostics-line" }, [line]),
+      );
+    }
   }
 
   function isChatGptRestoreControl(control: HTMLElement, mode: ReasoningRecord["mode"]): boolean {
@@ -2111,8 +2263,9 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (!restoreCoordinator.tryAcquire("reasoning")) return;
     if (yuanbaoModelConflicts(saved.model || "", saved.mode || "")) {
       yuanbaoActionStatus = "模型与模式组合不兼容，已停止恢复";
+      lastRestoreSummary = yuanbaoActionStatus;
       finishScheduledRestore();
-      renderReasoningStatus();
+      setRestoreDetail("incompatible");
       return;
     }
     const token = beginRestore();
@@ -2126,11 +2279,12 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       applyingReasoning = false;
       finishScheduledRestore();
       yuanbaoActionStatus = ok ? "已恢复模型与模式" : "未能恢复模型与模式";
+      lastRestoreSummary = yuanbaoActionStatus;
       if (ok) {
         yuanbaoAppliedKey = yuanbaoSelectionKey(saved);
         yuanbaoAppliedAt = Date.now();
       }
-      renderReasoningStatus();
+      setRestoreDetail(ok ? "ok" : "missing");
     };
     const settleAfter = (
       ok: boolean,
@@ -2442,8 +2596,27 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     const applyNext = (): void => {
       if (index >= records.length) {
         reasoningRestoreRunning = false;
-        if (allFound) finishScheduledRestore();
-        else if (reasoningRestoreRetryPending) queueReasoningRestore();
+        if (allFound) {
+          lastRestoreSummary = records.length ? "已还原" : "没有记录";
+          setRestoreDetail("ok");
+          finishScheduledRestore();
+        } else if (reasoningRestoreRetryPending) {
+          queueReasoningRestore();
+        } else {
+          lastRestoreSummary = "有记录未能还原";
+          setRestoreDetail("missing");
+          // Keep the observer alive: ChatGPT can mount the composer after the
+          // first restore pass, so a missing control is retryable rather than
+          // a terminal failure. The existing restore deadline still bounds
+          // how long we wait.
+          reasoningRestoreDone = false;
+          if (!reasoningRestoreDeadline) {
+            reasoningRestoreDeadline = window.setTimeout(() => {
+              clearReasoningRestoreTimer();
+            }, REASONING_RESTORE_TIMEOUT_MS);
+          }
+          observeReasoningRestore();
+        }
         return;
       }
       const saved = records[index++];
@@ -2600,7 +2773,17 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     reasoningRestoreDeadline = window.setTimeout(() => {
       if (yuanbao && restoreCoordinator.isPending("reasoning")) {
         yuanbaoActionStatus = yuanbaoTrigger() ? "未能恢复模型与模式" : "未找到模型菜单，已停止恢复";
+        lastRestoreSummary = yuanbaoActionStatus;
+        reasoningRestoreDetail = {
+          tone: "timeout",
+          text: yuanbaoTrigger()
+            ? "还原超时，可手动选择一次"
+            : "还原超时：未找到模型菜单",
+        };
         renderReasoningStatus();
+      } else if (!yuanbao) {
+        lastRestoreSummary = "还原超时";
+        setRestoreDetail("timeout", "还原超时，可手动选择一次");
       }
       clearReasoningRestoreTimer();
     }, REASONING_RESTORE_TIMEOUT_MS);
@@ -2612,15 +2795,22 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     reasoningStatusNode = node;
   }
 
+  function attachDiagnosticsNode(node: HTMLElement | null): void {
+    reasoningDiagnosticsNode = node;
+    renderDiagnostics();
+  }
+
   return {
     handleRestoreInteraction,
     handleReasoningClick,
     handleDehydratedClick,
     renderReasoningStatus,
+    renderDiagnostics,
     applyReasoningMemory,
     clearReasoningRestoreTimer,
     scheduleReasoningRestore,
     isRestorePending: () => restoreCoordinator.isPending("reasoning"),
     attachStatusNode,
+    attachDiagnosticsNode,
   };
 }

@@ -329,6 +329,9 @@ export const HUD_STYLES = `
     .advanced > summary::before { content: "▸"; font-size: 10px; color: var(--hud-subtle); transition: transform 140ms ease; }
     .advanced[open] > summary::before { transform: rotate(90deg); }
     .advanced-body { padding: 2px 0 4px; }
+    .diagnostics { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--hud-border-soft); }
+    .diagnostics-line { color: var(--hud-muted); font-size: 10px; line-height: 1.55; overflow-wrap: anywhere; }
+    .diagnostics-line + .diagnostics-line { margin-top: 1px; }
 
     .sr-live { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
 
