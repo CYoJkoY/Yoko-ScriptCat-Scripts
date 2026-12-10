@@ -8,10 +8,11 @@ import {
   type IncrementalTokenCounter,
 } from "./core/message-tokens";
 import {
-  forgetMessageMark,
+  linkMessageMark,
   loadTokenLedger,
   pruneTokenLedger,
   recordMessageTokens,
+  resolveMessageMark,
   saveTokenLedger,
   sumConversationTokens,
   type TokenLedger,
@@ -604,14 +605,12 @@ export function initializeEngine(): void {
       window.clearTimeout(timer);
       pendingTokenSettles.delete(key);
     }
-    forgetMessageMark(tokenLedger, provisional.scope, provisional.mark);
   }
 
   /**
    * Stable identity of one message. A site-provided message id survives
    * history pruning and re-renders; the role plus a content fingerprint is
-   * the fallback, and identical repeated messages are told apart by their
-   * DOM order only among messages still present.
+   * the fallback. DOM position is never part of the identity.
    */
   function messageIdentity(
     element: Element,
@@ -620,6 +619,7 @@ export function initializeEngine(): void {
   ): string {
     const messageId = (
       element.getAttribute("data-message-id") ||
+      element.querySelector("[data-message-id]")?.getAttribute("data-message-id") ||
       element.closest("[data-message-id]")?.getAttribute("data-message-id") ||
       ""
     ).trim();
@@ -634,7 +634,8 @@ export function initializeEngine(): void {
    */
   function scheduleMessageSettle(scope: string, mark: string): void {
     const key = settleKey(scope, mark);
-    if (pendingTokenSettles.has(key)) return;
+    const previousTimer = pendingTokenSettles.get(key);
+    if (previousTimer !== undefined) window.clearTimeout(previousTimer);
     pendingTokenSettles.set(
       key,
       window.setTimeout(() => {
@@ -649,6 +650,7 @@ export function initializeEngine(): void {
           })
         ) {
           entry.settled = true;
+          delete entry.text;
           entry.ts = Date.now();
           scheduleTokenLedgerSave();
         }
@@ -686,23 +688,29 @@ export function initializeEngine(): void {
   function* countIndexedTokens(): Generator<void> {
     const scope = tokenScope();
     const liveElements = new Set<Element>();
-    // The same text can legitimately appear twice; the occurrence suffix keeps
-    // the two messages apart without making the mark depend on DOM pruning.
-    const occurrences = new Map<string, number>();
     for (const record of turnTextIndex.getRecords()) {
       liveElements.add(record.element);
       const text = record.text;
       if (!text) continue;
       const role = getTurnRole(record.element);
-      const baseMark = messageIdentity(record.element, role, text);
-      const occurrence = occurrences.get(baseMark) ?? 0;
-      occurrences.set(baseMark, occurrence + 1);
-      const mark = baseMark + "#" + occurrence;
+      const identity = messageIdentity(record.element, role, text);
+      if (tokenLedger[scope]?.entries[identity]?.settled === true) continue;
+      const provisional = provisionalMarks.get(record.element);
+      const mark = identity.startsWith("id:")
+        ? identity
+        : provisional?.scope === scope &&
+            !tokenLedger[scope]?.entries[provisional.mark]?.settled &&
+            provisional.mark.startsWith(role === "user" ? "u:" : "a:") &&
+            (text.startsWith(provisional.text) || provisional.text.startsWith(text))
+          ? provisional.mark
+          : resolveMessageMark(tokenLedger, scope, identity, text);
+      if (tokenLedger[scope]?.entries[mark]) {
+        if (linkMessageMark(tokenLedger, scope, identity, mark)) scheduleTokenLedgerSave();
+      }
       if (tokenLedger[scope]?.entries[mark]?.settled === true) continue;
 
       // Settled marks are skipped above; only BPE work yields a frame.
       yield;
-      const provisional = provisionalMarks.get(record.element);
       if (provisional !== undefined && provisional.mark === mark) {
         // The same message grew: recount incrementally, reusing the pieces
         // that are already final instead of re-encoding the whole answer.
@@ -717,6 +725,7 @@ export function initializeEngine(): void {
             input: role === "user" ? tokens : 0,
             output: role === "assistant" ? tokens : 0,
             settled: false,
+            ...(!identity.startsWith("id:") ? { text } : {}),
           },
           Date.now(),
         );
@@ -724,7 +733,6 @@ export function initializeEngine(): void {
         continue;
       }
       if (provisional !== undefined) {
-        // The mark itself changed (edited message): replace the old entry.
         dropProvisionalMark(record.element);
       }
 
@@ -738,6 +746,7 @@ export function initializeEngine(): void {
           input: role === "user" ? tokens : 0,
           output: role === "assistant" ? tokens : 0,
           settled: false,
+          ...(!identity.startsWith("id:") ? { text } : {}),
         },
         Date.now(),
       );
@@ -974,8 +983,6 @@ export function initializeEngine(): void {
     for (const element of Array.from(provisionalMarks.keys())) {
       dropProvisionalMark(element);
     }
-    // Leaving the chat keeps what is final there; the next visit restores it
-    // and re-measures only the answer that was still streaming.
     saveTokenLedgerNow();
     restoredTurns.clear();
     dehydratedTurns.clear();

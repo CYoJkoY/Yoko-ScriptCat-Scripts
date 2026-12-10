@@ -59,7 +59,7 @@ type HudDockSide = "left" | "right";
 /** Distance from an edge that turns a drag release into a dock. */
 const DOCK_EDGE_SNAP = 26;
 /** Visible width of the collapsed side tab while docked. */
-const DOCK_TAB_WIDTH = 30;
+const DOCK_TAB_WIDTH = 44;
 const DOCK_TAB_HEIGHT = 86;
 
 interface HudRefs {
@@ -79,6 +79,9 @@ interface HudRefs {
   newChatLockButton: HTMLButtonElement;
   newChatLockStatus: HTMLElement;
   pillCount: HTMLElement;
+  usagePercent: HTMLElement;
+  usageDetail: HTMLElement;
+  usageProgress: HTMLElement;
   pillLoadProgress: SVGElement;
   liveRegion: HTMLElement;
   signature: string;
@@ -551,6 +554,9 @@ export function createHudUtils(deps: HudDeps): HudUtils {
     hudStats.tokenOutput.textContent = formatTokenCount(state.tokenOutput);
 
     const totalTokens = state.tokenInput + state.tokenOutput;
+    const percentage = state.tokenLimit > 0
+      ? String(Math.round(totalTokens / state.tokenLimit * 100)) + "%"
+      : "—";
     const tokenLoad =
       String(totalTokens) +
       "/" +
@@ -570,13 +576,17 @@ export function createHudUtils(deps: HudDeps): HudUtils {
     hudStats.pillRoot.dataset["loadTone"] = loadTone;
     hudStats.pillRoot.title =
       "累计 token " +
-      tokenLoad +
+      percentage +
       "（" +
+      tokenLoad +
+      "，" +
       loadToneLabel +
       "）；点击打开面板，拖动可移动，拖到屏幕边缘会收成侧边条";
     hudStats.pillRoot.setAttribute(
       "aria-label",
       "累计 token " +
+        percentage +
+        "，上限占比；累计 " +
         tokenLoad +
         "，" +
         loadToneLabel +
@@ -590,7 +600,14 @@ export function createHudUtils(deps: HudDeps): HudUtils {
         fileCount +
         "；点击打开面板，拖动可移动，拖到屏幕边缘会收成侧边条",
     );
-    hudStats.pillCount.textContent = formatTokenCount(totalTokens);
+    hudStats.pillCount.textContent = percentage;
+    hudStats.pillRoot.title = percentage + " · " + hudStats.pillRoot.title;
+    hudStats.pillRoot.dataset["readoutSize"] = percentage.length > 5 ? "long" : "normal";
+    hudStats.usagePercent.textContent = percentage;
+    hudStats.usageDetail.textContent = totalTokens.toLocaleString("en-US") +
+      (state.tokenLimit > 0 ? " / " + state.tokenLimit.toLocaleString("en-US") + " tokens" : " tokens · 未设上限");
+    hudStats.usageProgress.style.width = String(loadProgress * 100) + "%";
+    hudStats.usagePercent.dataset["loadTone"] = loadTone;
     hudStats.pillLoadProgress.setAttribute(
       "stroke-dashoffset",
       String(LOAD_RING_CIRCUMFERENCE * (1 - loadProgress)),
@@ -1155,7 +1172,6 @@ export function createHudUtils(deps: HudDeps): HudUtils {
     );
     warningSearch.addEventListener("click", () => searchInput?.focus());
     warningLimit.addEventListener("click", () => {
-      if (advancedSettings) advancedSettings.open = true;
       tokenLimitInput?.focus();
       tokenLimitInput?.select();
     });
@@ -1552,7 +1568,16 @@ export function createHudUtils(deps: HudDeps): HudUtils {
     );
     resetButton.addEventListener("click", resetAllSettings);
 
-    const advancedBody = el("div", { className: "advanced-body" }, [
+    const usagePercent = el("strong", { className: "usage-percent" }, ["0%"]);
+    const usageDetail = el("span", { className: "usage-detail" });
+    const usageProgress = el("span", { className: "usage-progress" });
+    const usageSection = el("div", { className: "usage-section" }, [
+      el("div", { className: "usage-heading" }, [
+        el("span", { className: "section-title" }, ["TOKEN 用量"]),
+        el("span", { className: "usage-caption" }, ["累计输入 + 输出"]),
+      ]),
+      el("div", { className: "usage-readout" }, [usagePercent, usageDetail]),
+      el("div", { className: "usage-track", "aria-hidden": "true" }, [usageProgress]),
       el("div", { className: "control-row" }, [
         el("label", { for: "token-limit" }, ["token 提醒上限（0 关闭）"]),
         el("div", { className: "limit-control" }, [
@@ -1560,6 +1585,8 @@ export function createHudUtils(deps: HudDeps): HudUtils {
           el("span", { className: "limit-unit" }, ["tokens"]),
         ]),
       ]),
+    ]);
+    const advancedBody = el("div", { className: "advanced-body" }, [
       el("div", { className: "control-row" }, [
         el("span", {}, ["活跃保留轮次"]),
         el("div", { className: "stepper" }, [stepDec, keepValue, stepInc]),
@@ -1679,6 +1706,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
       },
       [
         panelHeader,
+        usageSection,
         statusStrip,
         warning,
         searchSection,
@@ -1726,6 +1754,9 @@ export function createHudUtils(deps: HudDeps): HudUtils {
       newChatLockButton,
       newChatLockStatus,
       pillCount: pillCountValue,
+      usagePercent,
+      usageDetail,
+      usageProgress,
       pillLoadProgress,
       liveRegion,
       signature: "",

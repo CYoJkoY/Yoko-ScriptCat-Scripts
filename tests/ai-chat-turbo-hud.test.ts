@@ -25,6 +25,7 @@ import {
 import type { ElementFactory } from "../scripts/ai-chat-turbo-engine/src/ui/code-blocks";
 import type { PlatformDefinition } from "../scripts/ai-chat-turbo-engine/src/config";
 import type { NewChatLockSnapshot } from "../scripts/ai-chat-turbo-engine/src/core/new-chat-lock";
+import { HUD_STYLES } from "../scripts/ai-chat-turbo-engine/src/ui/hud-styles";
 
 function createTestElement<Tag extends keyof HTMLElementTagNameMap = "div">(
   tag: Tag,
@@ -390,19 +391,26 @@ describe("HUD panel structure", () => {
     expect(warning.textContent).toContain("累计 token 已达到提醒上限");
     expect(warning.textContent).toContain("检索会话");
     expect(warning.textContent).toContain("调整提醒上限");
-    expect(shadow.querySelector(".turbo-count")?.textContent).toBe("100.0k");
+    expect(shadow.querySelector(".turbo-count")?.textContent).toBe("100%");
+    expect(shadow.querySelector(".usage-percent")?.textContent).toBe("100%");
+    expect(shadow.querySelector(".usage-detail")?.textContent).toBe("100,000 / 100,000 tokens");
+    expect(shadowInput(shadow, "token-limit").closest("details")).toBeNull();
     expect(pill.dataset["loadTone"]).toBe("critical");
     expect(pill.title).toContain("100000/100000");
     state.tokenOutput = 10_000;
     hud.updateHudDashboard();
     expect(pill.dataset["loadTone"]).toBe("warning");
+    expect(shadow.querySelector(".turbo-count")?.textContent).toBe("70%");
+    state.tokenOutput = 90_000;
+    hud.updateHudDashboard();
+    expect(shadow.querySelector(".turbo-count")?.textContent).toBe("150%");
     state.totalTurns = 900;
     state.tokenInput = 1;
     state.tokenOutput = 2;
     hud.updateHudDashboard();
     expect(pill.dataset["loadTone"]).toBe("normal");
     expect(warning.hidden).toBe(true);
-    expect(shadow.querySelector(".turbo-count")?.textContent).toBe("3");
+    expect(shadow.querySelector(".turbo-count")?.textContent).toBe("0%");
   });
 
   it("saves a token ceiling, restores it and supports disabling warnings", () => {
@@ -419,15 +427,13 @@ describe("HUD panel structure", () => {
       (button) => button.textContent === "调整提醒上限",
     );
     adjust?.click();
-    expect(
-      (shadow.getElementById("advanced-settings") as HTMLDetailsElement).open,
-    ).toBe(true);
     expect(shadow.activeElement).toBe(input);
     input.value = "0";
     input.dispatchEvent(new Event("change"));
     expect(state.tokenLimit).toBe(0);
     expect(pill.dataset["loadTone"]).toBe("normal");
     expect(pill.title).toContain("未设上限");
+    expect(shadow.querySelector(".turbo-count")?.textContent).toBe("—");
     expect(shadow.querySelector<HTMLElement>(".load-warning")?.hidden).toBe(
       true,
     );
@@ -694,6 +700,13 @@ describe("HUD pill dragging", () => {
 });
 
 describe("HUD dock", () => {
+  it("styles the docked tab wide and the panel readable", () => {
+    expect(HUD_STYLES).toMatch(/:host\(\[data-hud-dock\]\) \.docked-pill \{[^}]*width: 44px;/s);
+    expect(HUD_STYLES).toMatch(/\.hud-panel \{[^}]*width: min\(460px/s);
+    expect(HUD_STYLES).toMatch(/\.usage-percent \{[^}]*font-size: 38px/s);
+    expect(HUD_STYLES).toMatch(/\.usage-percent\[data-load-tone="critical"\]/);
+  });
+
   it("folds into the left edge when released inside the snap band", () => {
     window.localStorage.setItem(
       STORAGE_KEY_POS,
@@ -731,14 +744,14 @@ describe("HUD dock", () => {
     expect(document.getElementById(HUD_ID)?.getAttribute("data-hud-dock")).toBe(
       "right",
     );
-    expect(pill.style.left).toBe("994px");
+    expect(pill.style.left).toBe("980px");
   });
 
   it("restores a saved dock and returns to the floating pill on demand", () => {
     window.localStorage.setItem(STORAGE_KEY_DOCK, "right");
     const { pill, shadow } = createHud();
 
-    expect(pill.style.left).toBe("994px");
+    expect(pill.style.left).toBe("980px");
     expect(
       document.getElementById(HUD_ID)?.getAttribute("data-hud-dock"),
     ).toBe("right");

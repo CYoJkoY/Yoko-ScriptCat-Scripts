@@ -182,7 +182,7 @@ describe("cumulative token ledger in the engine", () => {
     expect(statusValue("输入 token")).toBe("123");
     expect(statusValue("输出 token")).toBe("456");
     expect(hudShadowRoot().querySelector(".turbo-count")?.textContent).toBe(
-      "579",
+      "1%",
     );
 
     await vi.advanceTimersByTimeAsync(TOKEN_COUNT_START_DELAY - 100);
@@ -216,7 +216,7 @@ describe("cumulative token ledger in the engine", () => {
      * drops the provisional answer, which is re-measured when the chat comes
      * back instead of being trusted as final.
      */
-    expect(ledgerTotals()).toEqual({ input: Number(firstInput), output: 0 });
+    expect(ledgerTotals()).toEqual({ input: Number(firstInput), output: Number(firstOutput) });
     expect(statusValue("输入 token")).toBe("0");
 
     // Reopening the chat mounts the same messages again.
@@ -286,5 +286,30 @@ describe("cumulative token ledger in the engine", () => {
     answer.querySelector("div")!.textContent = "第一段，然后继续输出更多内容。";
     await pump(12);
     expect(Number(statusValue("输出 token"))).toBeGreaterThan(before);
+    const grown = statusValue("输出 token");
+    answer.replaceWith(message("assistant", "第一段，然后继续输出更多内容。", ""));
+    await pump(12);
+    expect(statusValue("输出 token")).toBe(grown);
+    expect(ledgerTotals().output).toBe(Number(grown));
+  }, integrationTimeout);
+
+  it("keeps totals when virtual scrolling removes and remounts duplicate DOM nodes", async () => {
+    window.history.replaceState({}, "", "/c/virtual-history");
+    const list = transcript();
+    list.append(message("user", "hello world", "u1"), message("assistant", "你好世界", "a1"));
+    document.body.append(list);
+    await bootEngine();
+    await pump(12);
+    const before = ledgerTotals();
+    list.prepend(message("user", "hello world", "u1"));
+    await pump(12);
+    expect(ledgerTotals()).toEqual(before);
+    list.replaceChildren();
+    await pump(12);
+    expect(ledgerTotals()).toEqual(before);
+    list.append(message("user", "hello world", "u1"), message("assistant", "你好世界", "a1"));
+    await pump(12);
+    expect(ledgerTotals()).toEqual(before);
+    expect(Number(statusValue("输出 token"))).toBe(before.output);
   }, integrationTimeout);
 });

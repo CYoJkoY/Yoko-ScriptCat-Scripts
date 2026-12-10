@@ -10,11 +10,11 @@ import {
 } from "../scripts/ai-chat-turbo-engine/src/core/message-tokens";
 import {
   TOKEN_LEDGER_MAX_CONVERSATIONS,
-  TOKEN_LEDGER_MAX_MESSAGES,
-  forgetMessageMark,
+  linkMessageMark,
   loadTokenLedger,
   pruneTokenLedger,
   recordMessageTokens,
+  resolveMessageMark,
   saveTokenLedger,
   sumConversationTokens,
   type TokenLedger,
@@ -84,6 +84,13 @@ describe("tokenizer", () => {
       text += slice;
       expect(counter.update(text)).toBe(countTextTokens(text));
     }
+  });
+
+  it("recounts edited text even when it has the same number of pieces", () => {
+    const counter = createIncrementalTokenCounter();
+    counter.update("hello world hello world");
+    const edited = "antidisestablishmentarianism world hello world";
+    expect(counter.update(edited)).toBe(countTextTokens(edited));
   });
 
   it("never settles the trailing message of a chat by time alone", () => {
@@ -179,7 +186,7 @@ describe("token ledger", () => {
     expect(sumConversationTokens(ledger[scope]).outputTokens).toBe(40);
   });
 
-  it("forgets a provisional mark without touching settled ones", () => {
+  it("never reduces a provisional high water mark", () => {
     const ledger: TokenLedger = {};
     recordMessageTokens(
       ledger,
@@ -195,11 +202,11 @@ describe("token ledger", () => {
       { input: 0, output: 30, settled: false },
       2,
     );
-    forgetMessageMark(ledger, scope, "a:1");
+    recordMessageTokens(ledger, scope, "a:1", { input: 0, output: 3, settled: false }, 3);
     expect(sumConversationTokens(ledger[scope])).toEqual({
       inputTokens: 10,
-      outputTokens: 0,
-      totalTokens: 10,
+      outputTokens: 30,
+      totalTokens: 40,
     });
   });
 
@@ -212,9 +219,7 @@ describe("token ledger", () => {
       { input: 10, output: 0, settled: true },
       1,
     );
-    // Navigation drops provisional marks; a settled one is already history
-    // that the page can no longer re-measure, so it must survive.
-    forgetMessageMark(ledger, scope, "u:1");
+    recordMessageTokens(ledger, scope, "u:1", { input: 2, output: 0, settled: false }, 2);
     expect(sumConversationTokens(ledger[scope])).toEqual({
       inputTokens: 10,
       outputTokens: 0,
@@ -286,9 +291,9 @@ describe("token ledger", () => {
     expect(ledger["scope-0"]).toBeUndefined();
   });
 
-  it("caps the marks kept per conversation", () => {
+  it("retains old marks beyond 600 messages to prevent recounting history", () => {
     const ledger: TokenLedger = {};
-    for (let index = 0; index < TOKEN_LEDGER_MAX_MESSAGES + 5; index++) {
+    for (let index = 0; index < 605; index++) {
       recordMessageTokens(
         ledger,
         scope,
@@ -297,18 +302,16 @@ describe("token ledger", () => {
         index,
       );
     }
-    expect(Object.keys(ledger[scope].entries)).toHaveLength(
-      TOKEN_LEDGER_MAX_MESSAGES,
-    );
-    expect(ledger[scope].entries["m-0"]).toBeUndefined();
-    expect(
-      ledger[scope].entries["m-" + (TOKEN_LEDGER_MAX_MESSAGES + 4)],
-    ).toBeDefined();
+    saveTokenLedger(ledger);
+    const reopened = loadTokenLedger();
+    recordMessageTokens(reopened, scope, "m-0", { input: 1, output: 0, settled: true }, 1000);
+    expect(Object.keys(reopened[scope].entries)).toHaveLength(605);
+    expect(sumConversationTokens(reopened[scope]).totalTokens).toBe(605);
   });
 
   it("caps only final messages and keeps the accumulated total", () => {
     const ledger: TokenLedger = {};
-    for (let index = 0; index < TOKEN_LEDGER_MAX_MESSAGES; index++) {
+    for (let index = 0; index < 600; index++) {
       recordMessageTokens(
         ledger,
         scope,
@@ -335,9 +338,9 @@ describe("token ledger", () => {
       20_000,
     );
     expect(ledger[scope].entries["streaming"]).toBeDefined();
-    expect(ledger[scope].entries["m-0"]).toBeUndefined();
+    expect(ledger[scope].entries["m-0"]).toBeDefined();
     expect(sumConversationTokens(ledger[scope]).inputTokens).toBe(
-      TOKEN_LEDGER_MAX_MESSAGES,
+      601,
     );
   });
 
@@ -357,18 +360,41 @@ describe("token ledger", () => {
       { input: 0, output: 80, settled: false },
       2,
     );
-    forgetMessageMark(ledger, scope, "a:1");
     saveTokenLedger(ledger);
     expect(sumConversationTokens(loadTokenLedger()[scope])).toEqual({
       inputTokens: 20,
-      outputTokens: 0,
-      totalTokens: 20,
+      outputTokens: 80,
+      totalTokens: 100,
     });
   });
 
   it("ignores malformed stored payloads", () => {
     window.localStorage.setItem("ai_turbo_token_ledger", "{not json");
     expect(loadTokenLedger()).toEqual({});
+  });
+
+  it("migrates legacy occurrence suffixes without counting their duplicates", () => {
+    window.localStorage.setItem("ai_turbo_token_ledger", JSON.stringify({
+      [scope]: {
+        entries: {
+          "id:1#0": { inputTokens: 10, outputTokens: 0, settled: true, ts: 1 },
+          "id:1#1": { inputTokens: 10, outputTokens: 0, settled: false, ts: 2 },
+        },
+        order: ["id:1#0", "id:1#1"], ts: 2,
+      },
+    }));
+    const loaded = loadTokenLedger();
+    expect(loaded[scope].order).toEqual(["id:1"]);
+    expect(sumConversationTokens(loaded[scope]).totalTokens).toBe(10);
+  });
+
+  it("persists aliases for a fallback answer across streaming and reopening", () => {
+    const ledger: TokenLedger = {};
+    recordMessageTokens(ledger, scope, "a:first", { input: 0, output: 8, settled: false, text: "hello world" }, 1);
+    expect(resolveMessageMark(ledger, scope, "a:next", "hello world again")).toBe("a:first");
+    linkMessageMark(ledger, scope, "a:next", "a:first");
+    saveTokenLedger(ledger);
+    expect(resolveMessageMark(loadTokenLedger(), scope, "a:next")).toBe("a:first");
   });
 });
 
