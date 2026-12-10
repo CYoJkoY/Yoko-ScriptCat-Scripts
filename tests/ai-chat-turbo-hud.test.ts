@@ -100,6 +100,7 @@ interface HudFixture {
   newChatLockToggle: ReturnType<typeof vi.fn>;
   newChatLockDeactivate: ReturnType<typeof vi.fn>;
   renderDiagnostics: ReturnType<typeof vi.fn>;
+  syncSidebarPeek: ReturnType<typeof vi.fn>;
   emitNewChatLock: (snapshot: NewChatLockSnapshot) => void;
 }
 
@@ -124,6 +125,7 @@ function createHud(
   const newChatLockToggle = vi.fn(async () => undefined);
   const newChatLockDeactivate = vi.fn();
   const renderDiagnostics = vi.fn();
+  const syncSidebarPeek = vi.fn();
   const newChatLockListeners = new Set<
     (snapshot: NewChatLockSnapshot) => void
   >();
@@ -174,7 +176,7 @@ function createHud(
     flushTextIndex,
     activeFileCount: () => 0,
     clearFiles: vi.fn(),
-    syncSidebarPeek: vi.fn(),
+    syncSidebarPeek,
     injectStyles: vi.fn(),
   };
   const hud = createHudUtils(deps);
@@ -202,6 +204,7 @@ function createHud(
     newChatLockToggle,
     newChatLockDeactivate,
     renderDiagnostics,
+    syncSidebarPeek,
     emitNewChatLock: (snapshot) => {
       for (const listener of newChatLockListeners) listener(snapshot);
     },
@@ -446,9 +449,67 @@ describe("HUD panel structure", () => {
     input.dispatchEvent(new Event("change"));
     expect(state.tokenLimit).toBe(2_000_000);
   });
+
+  it("steps the token ceiling with SVG controls and saves only changed values", () => {
+    const { shadow, state, saveConfig } = createHud();
+    const input = shadowInput(shadow, "token-limit");
+    const control = input.closest(".number-control");
+    const decrease = control?.querySelector<HTMLButtonElement>('button[aria-label="减少token 提醒上限"]');
+    const increase = control?.querySelector<HTMLButtonElement>('button[aria-label="增加token 提醒上限"]');
+    if (!decrease || !increase) throw new Error("Missing token step buttons");
+    for (const button of [decrease, increase]) {
+      expect(button.getAttribute("aria-controls")).toBe(input.id);
+      expect(button.querySelector("svg")).not.toBeNull();
+      expect(button.textContent).toBe("");
+    }
+    increase.click();
+    expect(input.value).toBe("300001");
+    expect(state.tokenLimit).toBe(300001);
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+    decrease.click();
+    expect(state.tokenLimit).toBe(300000);
+
+    input.value = "2000000";
+    input.dispatchEvent(new Event("change"));
+    saveConfig.mockClear();
+    increase.click();
+    expect(state.tokenLimit).toBe(2_000_000);
+    expect(saveConfig).not.toHaveBeenCalled();
+
+    input.value = "0";
+    input.dispatchEvent(new Event("change"));
+    saveConfig.mockClear();
+    decrease.click();
+    expect(state.tokenLimit).toBe(0);
+    expect(saveConfig).not.toHaveBeenCalled();
+    increase.click();
+    expect(state.tokenLimit).toBe(1);
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("HUD sidebar peek delays", () => {
+  it("uses the same step controls for both sidebar delays", () => {
+    const { shadow, state, syncSidebarPeek, saveConfig } = createHud();
+    for (const id of ["sidebar-peek-delay", "sidebar-peek-hide-delay"]) {
+      const input = shadowInput(shadow, id);
+      const buttons = input.closest(".number-control")?.querySelectorAll<HTMLButtonElement>("button");
+      if (!buttons || buttons.length !== 2) throw new Error("Missing delay step buttons");
+      input.value = "2000";
+      input.dispatchEvent(new Event("change"));
+      saveConfig.mockClear();
+      buttons[1]?.click();
+      expect(input.value).toBe("2000");
+      expect(saveConfig).not.toHaveBeenCalled();
+      buttons[0]?.click();
+      expect(input.value).toBe("1999");
+      expect(saveConfig).toHaveBeenCalledTimes(1);
+    }
+    expect(state.sidebarPeekDelayMs).toBe(1999);
+    expect(state.sidebarPeekHideDelayMs).toBe(1999);
+    expect(syncSidebarPeek).toHaveBeenCalledTimes(2);
+  });
+
   it("starts both delay inputs from the persisted state", () => {
     const state = createEngineState();
     state.sidebarPeekDelayMs = 420;
@@ -707,6 +768,8 @@ describe("HUD dock", () => {
     expect(HUD_STYLES).toMatch(/\.hud-panel \{[^}]*width: min\(460px/s);
     expect(HUD_STYLES).toMatch(/\.usage-percent \{[^}]*font-size: 38px/s);
     expect(HUD_STYLES).toMatch(/\.usage-percent\[data-load-tone="critical"\]/);
+    expect(HUD_STYLES).toMatch(/:host\(\[data-hud-dock="left"\]\) \.docked-pill \{[^}]*border-radius: 0 14px 14px 0;[^}]*border-left: 0;/);
+    expect(HUD_STYLES).toMatch(/:host\(\[data-hud-dock="right"\]\) \.docked-pill \{[^}]*border-radius: 14px 0 0 14px;[^}]*border-right: 0;/);
   });
 
   it("folds into the left edge when released inside the snap band", () => {
