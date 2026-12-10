@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.38
+// @version      0.23.39
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -30,7 +30,7 @@
 // @early-start
 // @grant        none
 // @noframes
-// @icon         data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="64" height="64"><rect width="24" height="24" rx="5" fill="%231c1b19"/><rect x="2.5" y="2.5" width="19" height="19" rx="3.5" fill="none" stroke="%237fb7ab" stroke-opacity="0.5" stroke-width="1"/><circle cx="8" cy="8" r="2.2" fill="%23c98a6b"/><path d="M13 5.5L6.5 15h5.5l-1 3.5 6.5-8.5h-5.5l1-5z" fill="%237fb7ab"/></svg>
+// @icon         data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="64" height="64"><rect width="24" height="24" rx="6" fill="%231c1b19"/><g fill="none" stroke="%237fb7ab" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5.5h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3h-5l-4 3v-3.2a3 3 0 0 1-2-2.8v-5a3 3 0 0 1 3-3z"/><path d="M8.5 9.5h7M8.5 12.5h4"/></g><circle cx="16" cy="16.5" r="2.5" fill="%23c98a6b" stroke="%231c1b19" stroke-width="1.5"/></svg>
 // @license      MIT
 // ==/UserScript==
 
@@ -10320,16 +10320,16 @@ ${contentText}`);
     :host([data-hud-dock]) .docked-pill {
       display: flex;
       flex-direction: column;
-      justify-content: flex-start;
-      gap: 9px;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
       width: 44px;
       height: 86px;
-      padding-top: 9px;
-      border-radius: 14px 0 0 14px;
+      padding: 8px 0;
       transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
     }
-    :host([data-hud-dock="left"]) .docked-pill { border-radius: 14px 0 0 14px; }
-    :host([data-hud-dock="right"]) .docked-pill { border-radius: 0 14px 14px 0; }
+    :host([data-hud-dock="left"]) .docked-pill { border-radius: 0 14px 14px 0; border-left: 0; }
+    :host([data-hud-dock="right"]) .docked-pill { border-radius: 14px 0 0 14px; border-right: 0; }
     :host([data-hud-dock]) .turbo-gauge { width: 38px; height: 38px; }
     :host([data-hud-dock]) .pill-load-ring { width: 38px; height: 38px; }
     :host([data-hud-dock]) .turbo-count { font-size: 11px; letter-spacing: -0.2px; }
@@ -10337,11 +10337,10 @@ ${contentText}`);
     :host([data-hud-dock]) .docked-pill:hover { transform: none; }
     .dock-mark {
       display: none;
-      font: 600 8px/1 var(--hud-mono);
-      letter-spacing: 0.16em;
       color: var(--turbo-muted);
     }
-    :host([data-hud-dock]) .dock-mark { display: block; }
+    .dock-mark svg { display: block; }
+    :host([data-hud-dock]) .dock-mark { display: grid; place-items: center; }
 
     .modal-backdrop {
       position: absolute;
@@ -10524,8 +10523,22 @@ ${contentText}`);
     .stepper button:hover { background: var(--hud-hover); color: var(--hud-accent); }
     .stepper span { min-width: 34px; padding: 0 4px; text-align: center; font-size: 11px; font-family: var(--hud-mono); color: var(--hud-text); font-variant-numeric: tabular-nums; }
     .limit-control { display: inline-flex; align-items: center; gap: 6px; }
+    .number-control { display: inline-flex; flex: 0 0 auto; align-items: center; overflow: hidden; border: 1px solid var(--hud-border); border-radius: var(--hud-radius-sm); background: var(--hud-field-bg); transition: border-color 140ms ease, box-shadow 140ms ease; }
+    .number-control:hover { border-color: var(--hud-muted); }
+    .number-control:focus-within { border-color: var(--hud-accent); box-shadow: 0 0 0 3px var(--hud-accent-soft); }
+    .number-control .limit-input { min-width: 0; border: 0; border-radius: 0; background: transparent; text-align: center; appearance: textfield; -moz-appearance: textfield; }
+    .number-control .limit-input::-webkit-inner-spin-button,
+    .number-control .limit-input::-webkit-outer-spin-button { margin: 0; -webkit-appearance: none; appearance: none; }
+    .number-control .limit-input:focus { box-shadow: none; }
+    .number-control .limit-input:focus-visible { outline-offset: -3px; }
+    .number-step { display: inline-grid; flex: 0 0 28px; place-items: center; width: 28px; height: 28px; align-self: center; margin: 0 2px; border: 0; border-radius: 6px; background: transparent; color: var(--hud-muted); cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
+    .token-limit-control .number-step { height: 32px; }
+    .number-step svg { display: block; }
+    .number-step:hover { background: var(--hud-hover); color: var(--hud-accent-strong); }
+    .number-step:active { background: var(--hud-accent-soft); }
+    .hud-panel .number-step:focus-visible { outline-offset: -3px; }
     .limit-input { width: 58px; height: 28px; padding: 0 8px; border: 1px solid var(--hud-border); border-radius: var(--hud-radius-sm); background: var(--hud-field-bg); color: var(--hud-accent); font: 600 11px/1 var(--hud-mono); text-align: right; font-variant-numeric: tabular-nums; transition: 140ms ease; }
-    .token-limit-input { width: 108px; height: 32px; font-size: 13px; }
+    .token-limit-input { width: 88px; height: 32px; font-size: 13px; }
     .limit-input:hover { border-color: var(--hud-muted); }
     .limit-input:focus { border-color: var(--hud-accent); outline: none; box-shadow: 0 0 0 3px var(--hud-accent-soft); }
     .limit-unit { color: var(--hud-subtle); font-size: 10px; letter-spacing: 0.02em; }
@@ -10610,6 +10623,8 @@ ${contentText}`);
       .status-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .hud-panel { padding: 18px 16px 16px; }
       .usage-percent { font-size: 34px; }
+      .control-row { flex-wrap: wrap; gap: 8px 14px; }
+      .control-row > .limit-control { margin-left: auto; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -10620,15 +10635,19 @@ ${contentText}`);
   // scripts/ai-chat-turbo-engine/src/ui/icons.ts
   function createUiIcon(name, size = 14) {
     const paths = {
-      file: ["M6 3.5h7.7L18.5 8v12H6z", "M13.5 3.5V8h5"],
-      eye: [
-        "M2.8 12s3.3-5 9.2-5 9.2 5 9.2 5-3.3 5-9.2 5-9.2-5-9.2-5z",
-        "M12 14.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"
+      file: [
+        "M13 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9.5z",
+        "M13 3.5v4a2 2 0 0 0 2 2h4",
+        "M9 13h6M9 16.5h4"
       ],
-      close: ["M5 5l14 14", "M19 5L5 19"],
-      bolt: ["M13.2 2.5L5 13h6.1l-.8 8.5L19 10.2h-6.2z"],
-      minus: ["M6 12h12"],
-      plus: ["M12 6v12", "M6 12h12"]
+      eye: [
+        "M3 12c2.2-3.5 5.2-5.5 9-5.5s6.8 2 9 5.5c-2.2 3.5-5.2 5.5-9 5.5S5.2 15.5 3 12z",
+        "M14.5 12a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z"
+      ],
+      close: ["M7 7l10 10M17 7L7 17"],
+      bolt: ["M13.5 3.5L5 13h6l-.5 7.5L19 11h-6z"],
+      minus: ["M5 12h14"],
+      plus: ["M12 5v14M5 12h14"]
     };
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
@@ -10636,10 +10655,11 @@ ${contentText}`);
     svg.setAttribute("height", String(size));
     svg.setAttribute("fill", "none");
     svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "1.8");
+    svg.setAttribute("stroke-width", "2");
     svg.setAttribute("stroke-linecap", "round");
     svg.setAttribute("stroke-linejoin", "round");
     svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
     for (const pathData of paths[name] || []) {
       const path = document.createElementNS(
         "http://www.w3.org/2000/svg",
@@ -11412,7 +11432,9 @@ ${contentText}`);
             pillLoadRing,
             el("span", { className: "turbo-readout" }, [pillCountValue])
           ]),
-          el("span", { className: "dock-mark", "aria-hidden": "true" }, ["AI"])
+          el("span", { className: "dock-mark", "aria-hidden": "true" }, [
+            createUiIcon("bolt", 14)
+          ])
         ]
       );
       pill.addEventListener("click", (event) => {
@@ -11731,6 +11753,31 @@ ${contentText}`);
         requestUpdate();
         announce("活跃保留轮次：" + String(state.keepTurns) + "，设置已保存");
       });
+      const numberControl = (input) => {
+        const label = input.getAttribute("aria-label") ?? "数值";
+        const stepButton = (direction) => {
+          const button = el("button", {
+            className: "number-step",
+            type: "button",
+            "aria-label": (direction === "minus" ? "减少" : "增加") + label,
+            "aria-controls": input.id
+          }, [createUiIcon(direction, 14)]);
+          button.addEventListener("click", () => {
+            const previous = input.value;
+            if (direction === "minus") input.stepDown();
+            else input.stepUp();
+            if (input.value !== previous) {
+              input.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+          });
+          return button;
+        };
+        return el("div", {
+          className: "number-control" + (input.classList.contains("token-limit-input") ? " token-limit-control" : ""),
+          role: "group",
+          "aria-label": label
+        }, [stepButton("minus"), input, stepButton("plus")]);
+      };
       const tokenLimitField = el("input", {
         className: "limit-input token-limit-input",
         id: "token-limit",
@@ -11853,7 +11900,7 @@ ${contentText}`);
         el("div", { className: "control-row" }, [
           el("label", { for: "token-limit" }, ["token 提醒上限（0 关闭）"]),
           el("div", { className: "limit-control" }, [
-            tokenLimitField,
+            numberControl(tokenLimitField),
             el("span", { className: "limit-unit" }, ["tokens"])
           ])
         ])
@@ -11875,7 +11922,7 @@ ${contentText}`);
           el("div", { className: "control-row" }, [
             el("label", { for: "sidebar-peek-delay" }, ["侧栏探出延迟"]),
             el("div", { className: "limit-control" }, [
-              sidebarPeekDelayField,
+              numberControl(sidebarPeekDelayField),
               el("span", { className: "limit-unit" }, ["毫秒"])
             ])
           ]),
@@ -11884,7 +11931,7 @@ ${contentText}`);
               "移出后关闭延迟"
             ]),
             el("div", { className: "limit-control" }, [
-              sidebarPeekHideDelayField,
+              numberControl(sidebarPeekHideDelayField),
               el("span", { className: "limit-unit" }, ["毫秒"])
             ])
           ])
@@ -14531,7 +14578,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.38";
+    const VERSION = "0.23.39";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
