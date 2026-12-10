@@ -256,7 +256,7 @@ export const HUD_STYLES = `
     .dock-btn:hover { color: var(--hud-title); background: var(--hud-hover); }
     .dock-btn[aria-pressed="true"] { color: var(--hud-accent); background: var(--hud-hover); }
 
-    .status-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; }
+    .status-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; }
     .status-item { min-width: 0; padding: 9px 6px; border: 1px solid var(--hud-border-soft); border-radius: 9px; background: var(--hud-card-bg); text-align: center; }
     .status-label { font-size: 9px; color: var(--hud-muted); display: block; }
     .status-value { font-size: 14px; font-weight: 700; color: var(--hud-title); margin-top: 2px; font-variant-numeric: tabular-nums; }
