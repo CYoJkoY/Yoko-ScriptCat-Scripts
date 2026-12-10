@@ -181,8 +181,13 @@ describe("cumulative token ledger in the engine", () => {
     await bootEngine();
     expect(statusValue("输入 token")).toBe("123");
     expect(statusValue("输出 token")).toBe("456");
+    // 579 of the 300,000 default limit rounds down to 0%, which still proves
+    // the restored ledger reached the HUD before the deferred first count.
+    expect(hudShadowRoot().querySelector(".usage-detail")?.textContent).toBe(
+      "579 / 300,000 tokens",
+    );
     expect(hudShadowRoot().querySelector(".turbo-count")?.textContent).toBe(
-      "1%",
+      "0%",
     );
 
     await vi.advanceTimersByTimeAsync(TOKEN_COUNT_START_DELAY - 100);

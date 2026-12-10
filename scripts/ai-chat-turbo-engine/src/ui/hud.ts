@@ -1115,11 +1115,24 @@ export function createHudUtils(deps: HudDeps): HudUtils {
     const tokenInputVal = el("strong", { className: "status-value" }, ["0"]);
     const tokenOutputVal = el("strong", { className: "status-value" }, ["0"]);
 
+    /*
+     * The token readout already owns the total, and dehydration and code
+     * folding only act inside that total, so the cards carry the breakdown
+     * instead: where the tokens came from and how many messages are live.
+     */
     const totalStatusItem = el("div", { className: "status-item" }, [
       el("span", { className: "status-label" }, ["消息总数"]),
       totalVal,
     ]);
     const statusStrip = el("div", { className: "status-strip" }, [
+      el("div", { className: "status-item" }, [
+        el("span", { className: "status-label" }, ["输入 token"]),
+        tokenInputVal,
+      ]),
+      el("div", { className: "status-item" }, [
+        el("span", { className: "status-label" }, ["输出 token"]),
+        tokenOutputVal,
+      ]),
       totalStatusItem,
       el("div", { className: "status-item" }, [
         el("span", { className: "status-label" }, ["已脱水"]),
@@ -1132,14 +1145,6 @@ export function createHudUtils(deps: HudDeps): HudUtils {
       el("div", { className: "status-item" }, [
         el("span", { className: "status-label" }, ["虚拟文件"]),
         filesVal,
-      ]),
-      el("div", { className: "status-item" }, [
-        el("span", { className: "status-label" }, ["输入 token"]),
-        tokenInputVal,
-      ]),
-      el("div", { className: "status-item" }, [
-        el("span", { className: "status-label" }, ["输出 token"]),
-        tokenOutputVal,
       ]),
     ]);
 
@@ -1194,12 +1199,6 @@ export function createHudUtils(deps: HudDeps): HudUtils {
       }, 120);
     });
     searchResultsBox = el("div", { className: "results" });
-    const searchSection = el("div", { className: "section" }, [
-      el("div", { className: "section-title" }, ["历史检索"]),
-      el("div", { className: "search-wrap" }, [searchInput]),
-      searchResultsBox,
-    ]);
-
     const forkText = el("span", {}, ["复制原始上下文（回退）"]);
     const btnFork = el(
       "button",
@@ -1231,11 +1230,28 @@ export function createHudUtils(deps: HudDeps): HudUtils {
       ["交接状态：未开始"],
     );
     handoff.attachStatusNode(handoffStatusNode);
-    const handoffSection = el("div", { className: "section" }, [
-      el("div", { className: "section-title" }, ["上下文交接"]),
-      btnOneClickHandoff,
-      handoffStatusNode,
-      btnFork,
+    const toolsSection = el("div", { className: "section" }, [
+      el("div", { className: "section-head" }, [
+        el("span", { className: "section-title" }, ["会话工具"]),
+        el("span", { className: "section-note" }, ["检索与交接"]),
+      ]),
+      el("div", { className: "section-group" }, [
+        el("div", { className: "group-head" }, [
+          el("span", { className: "group-title" }, ["历史检索"]),
+          el("span", { className: "section-note" }, ["定位当前会话中的消息"]),
+        ]),
+        el("div", { className: "search-wrap" }, [searchInput]),
+        searchResultsBox,
+      ]),
+      el("div", { className: "section-group" }, [
+        el("div", { className: "group-head" }, [
+          el("span", { className: "group-title" }, ["上下文交接"]),
+          el("span", { className: "section-note" }, ["迁移到新对话继续"]),
+        ]),
+        btnOneClickHandoff,
+        handoffStatusNode,
+        btnFork,
+      ]),
     ]);
 
     chkPrune = el("input", { id: "hud-prune", type: "checkbox" });
@@ -1370,7 +1386,10 @@ export function createHudUtils(deps: HudDeps): HudUtils {
     }
 
     const commonSection = el("div", { className: "section" }, [
-      el("div", { className: "section-title" }, ["常用开关"]),
+      el("div", { className: "section-head" }, [
+        el("span", { className: "section-title" }, ["功能开关"]),
+        el("span", { className: "section-note" }, ["即时生效 · 自动保存"]),
+      ]),
       el("p", { className: "settings-hint" }, [
         "修改会立即生效并自动保存。",
       ]),
@@ -1587,29 +1606,44 @@ export function createHudUtils(deps: HudDeps): HudUtils {
       ]),
     ]);
     const advancedBody = el("div", { className: "advanced-body" }, [
-      el("div", { className: "control-row" }, [
-        el("span", {}, ["活跃保留轮次"]),
-        el("div", { className: "stepper" }, [stepDec, keepValue, stepInc]),
-      ]),
-      el("div", { className: "control-row" }, [
-        el("label", { for: "sidebar-peek-delay" }, ["侧栏探出延迟"]),
-        el("div", { className: "limit-control" }, [
-          sidebarPeekDelayField,
-          el("span", { className: "limit-unit" }, ["毫秒"]),
+      el("div", { className: "section-group" }, [
+        el("div", { className: "group-head" }, [
+          el("span", { className: "group-title" }, ["性能与会话"]),
+        ]),
+        el("div", { className: "control-row" }, [
+          el("span", { className: "control-label" }, ["活跃保留轮次"]),
+          el("div", { className: "stepper" }, [stepDec, keepValue, stepInc]),
         ]),
       ]),
-      el("div", { className: "control-row" }, [
-        el("label", { for: "sidebar-peek-hide-delay" }, [
-          "移出后关闭延迟",
+      el("div", { className: "section-group" }, [
+        el("div", { className: "group-head" }, [
+          el("span", { className: "group-title" }, ["侧栏悬停响应"]),
         ]),
-        el("div", { className: "limit-control" }, [
-          sidebarPeekHideDelayField,
-          el("span", { className: "limit-unit" }, ["毫秒"]),
+        el("div", { className: "control-row" }, [
+          el("label", { for: "sidebar-peek-delay" }, ["侧栏探出延迟"]),
+          el("div", { className: "limit-control" }, [
+            sidebarPeekDelayField,
+            el("span", { className: "limit-unit" }, ["毫秒"]),
+          ]),
+        ]),
+        el("div", { className: "control-row" }, [
+          el("label", { for: "sidebar-peek-hide-delay" }, [
+            "移出后关闭延迟",
+          ]),
+          el("div", { className: "limit-control" }, [
+            sidebarPeekHideDelayField,
+            el("span", { className: "limit-unit" }, ["毫秒"]),
+          ]),
         ]),
       ]),
-      el("div", { className: "control-row" }, [
-        el("label", { for: "hud-theme" }, ["界面主题"]),
-        themeSelect,
+      el("div", { className: "section-group" }, [
+        el("div", { className: "group-head" }, [
+          el("span", { className: "group-title" }, ["外观"]),
+        ]),
+        el("div", { className: "control-row" }, [
+          el("label", { for: "hud-theme" }, ["界面主题"]),
+          themeSelect,
+        ]),
       ]),
       resetButton,
     ]);
@@ -1709,8 +1743,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
         usageSection,
         statusStrip,
         warning,
-        searchSection,
-        handoffSection,
+        toolsSection,
         commonSection,
         newChatLockSection,
         advancedSettings,
