@@ -1046,6 +1046,33 @@ describe("reasoning toggle restore", () => {
     reasoning.clearReasoningRestoreTimer();
   });
 
+  it("records the ChatGPT thinking toggle inside the main column whose class names a sidebar CSS variable", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/" });
+    const main = el("main", {
+      className:
+        "relative isolate flex min-h-0 flex-1 flex-col border-l " +
+        "[--thread-floating-content-top-inset:calc(var(--spacing)*2)] " +
+        "[--sidebar-width:260px]",
+    });
+    const composer = installChatGptComposer();
+    const toggle = makeChatGptToggle(composer, false);
+    toggle.addEventListener("click", () => toggle.setAttribute("aria-pressed", "true"));
+    main.append(composer);
+    document.body.append(main);
+    const reasoning = createReasoning();
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    window.addEventListener("pointerdown", reasoning.handleRestoreInteraction, true);
+    try {
+      clickLikeUser(toggle);
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(readReasoningRecord(undefined, "toggle")).toMatchObject({ on: true });
+    } finally {
+      window.removeEventListener("click", reasoning.handleReasoningClick, true);
+      window.removeEventListener("pointerdown", reasoning.handleRestoreInteraction, true);
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
   it("continues recording a selected reasoning level", async () => {
     const trigger = el("button", { "aria-haspopup": "menu" }, ["Reasoning level"]);
     const menu = el("div", { role: "menu" });
