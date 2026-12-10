@@ -75,9 +75,15 @@ export function createIncrementalTokenCounter(): IncrementalTokenCounter {
   const pattern = getPretokenPattern();
   let committedTokens = 0;
   let settledPieces = 0;
+  let previousText = "";
 
   return {
     update(text: string): number {
+      if (!text.startsWith(previousText)) {
+        committedTokens = 0;
+        settledPieces = 0;
+      }
+      previousText = text;
       const pieces: string[] = [];
       for (const match of text.matchAll(pattern)) {
         pieces.push(match[0]);
