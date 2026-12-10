@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.32
+// @version      0.23.33
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -2187,8 +2187,14 @@ ${CODE_FENCE}
     const pattern = getPretokenPattern();
     let committedTokens = 0;
     let settledPieces = 0;
+    let previousText = "";
     return {
       update(text) {
+        if (!text.startsWith(previousText)) {
+          committedTokens = 0;
+          settledPieces = 0;
+        }
+        previousText = text;
         const pieces = [];
         for (const match of text.matchAll(pattern)) {
           pieces.push(match[0]);
@@ -2420,7 +2426,6 @@ ${CODE_FENCE}
     reportRecoverableError(scope, failure.error);
   });
   var TOKEN_LEDGER_MAX_CONVERSATIONS = 40;
-  var TOKEN_LEDGER_MAX_MESSAGES = 600;
   function countOf(value) {
     return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
   }
@@ -2433,6 +2438,7 @@ ${CODE_FENCE}
       inputTokens,
       outputTokens,
       settled: value["settled"] === true,
+      ...typeof value["text"] === "string" ? { text: value["text"] } : {},
       ts: countOf(value["ts"])
     };
   }
@@ -2442,21 +2448,32 @@ ${CODE_FENCE}
     if (!isObjectRecord(rawEntries)) return null;
     const entries = {};
     const order = [];
-    for (const [mark, rawEntry] of Object.entries(rawEntries)) {
+    for (const [rawMark, rawEntry] of Object.entries(rawEntries)) {
       const entry = toEntry(rawEntry);
       if (!entry) continue;
-      entries[mark] = entry;
-      order.push(mark);
+      const mark = rawMark.replace(/#\d+$/, "");
+      const previous = entries[mark];
+      entries[mark] = previous ? {
+        inputTokens: Math.max(previous.inputTokens, entry.inputTokens),
+        outputTokens: Math.max(previous.outputTokens, entry.outputTokens),
+        settled: previous.settled || entry.settled,
+        ts: Math.max(previous.ts, entry.ts)
+      } : entry;
+      if (!previous) order.push(mark);
     }
     const rawOrder = value["order"];
     if (Array.isArray(rawOrder)) {
-      const ordered = rawOrder.filter(
-        (mark) => typeof mark === "string" && mark in entries
-      );
+      const ordered = [...new Set(rawOrder.filter((mark) => typeof mark === "string").map((mark) => mark.replace(/#\d+$/, "")).filter((mark) => mark in entries))];
       for (const mark of order) if (!ordered.includes(mark)) ordered.push(mark);
       order.splice(0, order.length, ...ordered);
     }
-    return { entries, order, ts: countOf(value["ts"]) };
+    const aliases = {};
+    if (isObjectRecord(value["aliases"])) {
+      for (const [alias, target] of Object.entries(value["aliases"])) {
+        if (typeof target === "string" && target in entries) aliases[alias] = target;
+      }
+    }
+    return { entries, aliases, order, ts: countOf(value["ts"]) };
   }
   function loadTokenLedger() {
     try {
@@ -2507,39 +2524,31 @@ ${CODE_FENCE}
     const existing = conversation.entries[mark];
     if (existing?.settled === true) return sumConversationTokens(conversation);
     conversation.entries[mark] = {
-      inputTokens: countOf(tokens.input),
-      outputTokens: countOf(tokens.output),
+      inputTokens: Math.max(existing?.inputTokens ?? 0, countOf(tokens.input)),
+      outputTokens: Math.max(existing?.outputTokens ?? 0, countOf(tokens.output)),
       settled: tokens.settled,
+      ...tokens.text !== void 0 ? { text: tokens.text } : {},
       ts: now
     };
     if (!existing) conversation.order.push(mark);
-    trimSettledEntries(conversation);
     return sumConversationTokens(conversation);
   }
-  function trimSettledEntries(conversation) {
-    let settledCount = 0;
-    for (const mark of conversation.order) {
-      if (conversation.entries[mark]?.settled === true) settledCount += 1;
-    }
-    const excess = Math.max(0, settledCount - TOKEN_LEDGER_MAX_MESSAGES);
-    if (excess === 0) return;
-    let toEvict = excess;
-    conversation.order = conversation.order.filter((mark) => {
-      if (toEvict === 0 || conversation.entries[mark]?.settled !== true) {
-        return true;
-      }
-      toEvict -= 1;
-      delete conversation.entries[mark];
-      return false;
-    });
-  }
-  function forgetMessageMark(ledger, scope, mark) {
+  function resolveMessageMark(ledger, scope, mark, text) {
     const conversation = ledger[scope];
-    if (!conversation || !(mark in conversation.entries)) return;
-    if (conversation.entries[mark]?.settled === true) return;
-    delete conversation.entries[mark];
-    const index = conversation.order.indexOf(mark);
-    if (index !== -1) conversation.order.splice(index, 1);
+    const known = conversation?.aliases?.[mark];
+    if (known) return known;
+    if (!conversation || conversation.entries[mark] || !text) return mark;
+    const matches = Object.entries(conversation.entries).filter(
+      ([candidate, entry]) => !entry.settled && candidate.slice(0, 2) === mark.slice(0, 2) && entry.text && (text.startsWith(entry.text) || entry.text.startsWith(text))
+    );
+    return matches.length === 1 ? matches[0][0] : mark;
+  }
+  function linkMessageMark(ledger, scope, alias, target) {
+    const conversation = ledger[scope];
+    if (!conversation || alias === target || conversation.aliases?.[alias] === target) return false;
+    conversation.aliases ?? (conversation.aliases = {});
+    conversation.aliases[alias] = target;
+    return true;
   }
 
   // scripts/ai-chat-turbo-engine/src/core/motion-quiet.ts
@@ -10131,8 +10140,8 @@ ${contentText}`);
       --hud-panel-solid: #0c1012;
       --hud-text: #e2ebe6;
       --hud-title: #f8fafc;
-      --hud-muted: #64748b;
-      --hud-subtle: #475569;
+      --hud-muted: #9aa9b5;
+      --hud-subtle: #81919e;
       --hud-border: rgba(153, 166, 161, 0.19);
       --hud-border-soft: rgba(153, 166, 161, 0.11);
       --hud-field-bg: #0f1416;
@@ -10279,7 +10288,7 @@ ${contentText}`);
       flex-direction: column;
       justify-content: flex-start;
       gap: 9px;
-      width: 30px;
+      width: 44px;
       height: 86px;
       padding-top: 9px;
       border-radius: 14px;
@@ -10287,9 +10296,10 @@ ${contentText}`);
     }
     :host([data-hud-dock="left"]) .docked-pill { border-top-left-radius: 0; border-bottom-left-radius: 0; }
     :host([data-hud-dock="right"]) .docked-pill { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-    :host([data-hud-dock]) .turbo-gauge { width: 26px; height: 26px; }
-    :host([data-hud-dock]) .pill-load-ring { width: 26px; height: 26px; }
-    :host([data-hud-dock]) .turbo-count { font-size: 10px; letter-spacing: -0.3px; }
+    :host([data-hud-dock]) .turbo-gauge { width: 38px; height: 38px; }
+    :host([data-hud-dock]) .pill-load-ring { width: 38px; height: 38px; }
+    :host([data-hud-dock]) .turbo-count { font-size: 11px; letter-spacing: -0.4px; }
+    .docked-pill[data-readout-size="long"] .turbo-count { font-size: 8px; letter-spacing: -0.5px; }
     :host([data-hud-dock]) .docked-pill:hover { transform: none; }
     .dock-mark {
       display: none;
@@ -10320,21 +10330,23 @@ ${contentText}`);
 
     .hud-panel {
       pointer-events: auto;
-      width: min(420px, calc(100vw - 24px));
+      width: min(460px, calc(100vw - 24px));
       max-height: calc(100vh - 24px);
       overflow-y: auto;
       overscroll-behavior: contain;
       scrollbar-width: thin;
       scrollbar-color: var(--hud-track) transparent;
-      padding: 18px;
+      padding: 24px;
       border: 1px solid var(--hud-border);
-      border-radius: 14px;
+      border-radius: 22px;
       background: var(--hud-panel-solid);
       box-shadow: var(--hud-shadow);
       color: var(--hud-text);
       transform: scale(0.96);
       transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.5;
       outline: none;
     }
     @supports (height: 100dvh) {
@@ -10353,7 +10365,7 @@ ${contentText}`);
     .modal-backdrop[data-dock="left"] { justify-content: flex-start; }
     .modal-backdrop[data-dock="right"] { justify-content: flex-end; }
     .modal-backdrop[data-dock] .hud-panel {
-      width: min(392px, 100vw);
+      width: min(420px, 100vw);
       height: 100%;
       max-height: none;
       padding: 18px 18px calc(18px + env(safe-area-inset-bottom));
@@ -10370,9 +10382,9 @@ ${contentText}`);
     /* The panel stays opaque: an 18px backdrop blur repaints the whole page
        behind it on every frame of the open and close animation. */
 
-    .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-    .brand-title { font-size: 13px; font-weight: 700; color: var(--hud-title); }
-    .brand-subtitle { font-size: 10px; color: var(--hud-muted); margin-top: 1px; }
+    .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 24px; }
+    .brand-title { font-size: 17px; font-weight: 650; letter-spacing: -0.4px; color: var(--hud-title); }
+    .brand-subtitle { font-size: 11px; color: var(--hud-muted); margin-top: 4px; }
     .close-btn { background: transparent; border: 0; color: var(--hud-muted); cursor: pointer; padding: 4px 6px; border-radius: 6px; }
     .close-btn:hover { color: var(--hud-title); background: var(--hud-hover); }
     .header-actions { display: inline-flex; align-items: center; gap: 2px; }
@@ -10380,9 +10392,21 @@ ${contentText}`);
     .dock-btn:hover { color: var(--hud-title); background: var(--hud-hover); }
     .dock-btn[aria-pressed="true"] { color: var(--hud-accent); background: var(--hud-hover); }
 
-    .status-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; }
+    .usage-section { padding: 18px; margin-bottom: 16px; border: 1px solid var(--hud-normal-border); border-radius: 16px; background: linear-gradient(135deg, var(--hud-normal-glow), transparent 80%), var(--hud-card-bg); }
+    .usage-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .usage-heading .section-title { margin: 0; color: var(--hud-accent); }
+    .usage-caption { color: var(--hud-muted); font-size: 11px; }
+    .usage-readout { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 14px; margin: 12px 0; }
+    .usage-percent { font-size: 38px; font-weight: 600; line-height: 1.15; letter-spacing: -1.5px; color: var(--hud-title); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .usage-percent[data-load-tone="warning"] { color: var(--hud-warning); }
+    .usage-percent[data-load-tone="critical"] { color: var(--hud-critical); }
+    .usage-detail { color: var(--hud-muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .usage-track { height: 4px; border-radius: 4px; background: var(--hud-track); overflow: hidden; margin-bottom: 16px; }
+    .usage-progress { display: block; height: 100%; border-radius: inherit; background: var(--hud-accent); }
+    .usage-section .control-row { margin: 0; flex-wrap: wrap; }
+    .status-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 20px; }
     .status-item { min-width: 0; padding: 9px 6px; border: 1px solid var(--hud-border-soft); border-radius: 9px; background: var(--hud-card-bg); text-align: center; }
-    .status-label { font-size: 9px; color: var(--hud-muted); display: block; }
+    .status-label { font-size: 11px; color: var(--hud-muted); display: block; }
     .status-value { font-size: 14px; font-weight: 700; color: var(--hud-title); margin-top: 2px; font-variant-numeric: tabular-nums; }
     .status-item[data-load-tone="warning"] { border-color: var(--hud-warning-border); background: var(--hud-warning-soft); }
     .status-item[data-load-tone="warning"] .status-value { color: var(--hud-warning); }
@@ -10399,9 +10423,9 @@ ${contentText}`);
     .load-warning[data-tone="critical"] .load-warning-actions button { border-color: var(--hud-critical-border); color: var(--hud-critical); }
     .load-warning-actions button:hover { background: var(--hud-hover); }
 
-    .section { padding-top: 10px; border-top: 1px solid var(--hud-border-soft); }
-    .section-title { font-size: 10px; font-weight: 700; color: var(--hud-muted); margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.04em; }
-    .control-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 32px; margin-bottom: 6px; font-size: 11px; color: var(--hud-text); }
+    .section { padding-top: 18px; margin-top: 18px; border-top: 1px solid var(--hud-border-soft); }
+    .section-title { font-size: 12px; font-weight: 650; color: var(--hud-muted); margin-bottom: 10px; letter-spacing: 0.04em; }
+    .control-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; margin-bottom: 6px; font-size: 13px; color: var(--hud-text); }
     .control-label { cursor: pointer; }
 
     .stepper { display: inline-flex; align-items: center; border: 1px solid var(--hud-border); border-radius: 8px; background: var(--hud-field-bg); }
@@ -10410,7 +10434,7 @@ ${contentText}`);
     .stepper span { min-width: 30px; text-align: center; font-size: 11px; font-family: ui-monospace, monospace; color: var(--hud-text); }
     .limit-control { display: inline-flex; align-items: center; gap: 5px; }
     .limit-input { width: 58px; height: 26px; padding: 0 6px; border: 1px solid var(--hud-border); border-radius: 7px; background: var(--hud-field-bg); color: var(--hud-text); font: 650 11px/1 ui-monospace, monospace; text-align: right; font-variant-numeric: tabular-nums; }
-    .token-limit-input { width: 88px; }
+    .token-limit-input { width: 108px; height: 32px; font-size: 13px; }
     .limit-input:hover { border-color: var(--hud-accent); }
     .limit-unit { color: var(--hud-muted); font-size: 10px; }
     .theme-select { height: 26px; padding: 0 6px; border: 1px solid var(--hud-border); border-radius: 7px; background: var(--hud-field-bg); color: var(--hud-text); font-size: 11px; }
@@ -10423,7 +10447,7 @@ ${contentText}`);
     .switch input:checked + .slider::before { transform: translateX(14px); }
     .switch input:focus-visible + .slider { outline: 2px solid var(--hud-normal-tone); outline-offset: 2px; }
 
-    .action-btn { width: 100%; height: 34px; margin-top: 10px; border: 1px solid var(--hud-border); border-radius: 8px; background: var(--hud-card-bg); color: var(--hud-text); font-size: 11px; font-weight: 600; cursor: pointer; transition: 140ms ease; }
+    .action-btn { width: 100%; min-height: 40px; padding: 8px 12px; margin-top: 8px; border: 1px solid var(--hud-border); border-radius: 10px; background: var(--hud-card-bg); color: var(--hud-text); font-size: 12px; font-weight: 600; cursor: pointer; transition: 140ms ease; }
     .action-btn:hover { background: var(--hud-hover); border-color: var(--hud-normal-border); color: var(--hud-accent); }
     .action-btn.copied { background: var(--hud-warning-soft); color: var(--hud-accent); border-color: var(--hud-normal-border); }
     .reset-btn { margin-top: 12px; }
@@ -10435,7 +10459,7 @@ ${contentText}`);
     .reasoning-status button:hover { border-color: var(--hud-normal-border); }
 
     .search-wrap { position: relative; margin-top: 8px; }
-    .search-input { width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--hud-border); border-radius: 8px; background: var(--hud-field-bg); color: var(--hud-text); font-size: 11px; outline: none; }
+    .search-input { width: 100%; height: 40px; padding: 0 12px; border: 1px solid var(--hud-border); border-radius: 10px; background: var(--hud-field-bg); color: var(--hud-text); font-size: 13px; outline: none; }
     .search-input::placeholder { color: var(--hud-muted); }
     .search-input:focus { border-color: var(--hud-normal-border); }
     .results { max-height: 132px; overflow-y: auto; margin-top: 6px; display: grid; gap: 4px; }
@@ -10445,7 +10469,7 @@ ${contentText}`);
     .result-empty, .result-pending { text-align: center; color: var(--hud-muted); }
     .result-pending { font-style: italic; }
     .footer-hint { margin-top: 12px; font-size: 9.5px; color: var(--hud-subtle); text-align: center; }
-    .settings-hint { margin: 4px 0 2px; color: var(--hud-muted); font-size: 9.5px; line-height: 1.5; }
+    .settings-hint { margin: 4px 0 10px; color: var(--hud-muted); font-size: 11px; line-height: 1.6; }
     kbd { padding: 2px 4px; border: 1px solid var(--hud-border); border-radius: 4px; color: var(--hud-muted); font-family: ui-monospace, monospace; }
 
     .advanced { margin-top: 10px; }
@@ -10492,7 +10516,7 @@ ${contentText}`);
     "data-color-scheme"
   ];
   var DOCK_EDGE_SNAP = 26;
-  var DOCK_TAB_WIDTH = 30;
+  var DOCK_TAB_WIDTH = 44;
   var DOCK_TAB_HEIGHT = 86;
   function isPillPosition(value) {
     if (typeof value !== "object" || value === null) return false;
@@ -10814,17 +10838,24 @@ ${contentText}`);
       hudStats.tokenInput.textContent = formatTokenCount(state.tokenInput);
       hudStats.tokenOutput.textContent = formatTokenCount(state.tokenOutput);
       const totalTokens = state.tokenInput + state.tokenOutput;
+      const percentage = state.tokenLimit > 0 ? String(Math.round(totalTokens / state.tokenLimit * 100)) + "%" : "—";
       const tokenLoad = String(totalTokens) + "/" + (state.tokenLimit > 0 ? String(state.tokenLimit) : "未设上限");
       const loadProgress = state.tokenLimit > 0 ? Math.min(1, Math.max(0, totalTokens) / state.tokenLimit) : 0;
       const loadTone = resolveLoadTone(totalTokens, state.tokenLimit);
       const loadToneLabel = loadTone === "critical" ? "已达到提醒上限" : loadTone === "warning" ? "接近提醒上限" : "负载正常";
       hudStats.pillRoot.dataset["loadTone"] = loadTone;
-      hudStats.pillRoot.title = "累计 token " + tokenLoad + "（" + loadToneLabel + "）；点击打开面板，拖动可移动，拖到屏幕边缘会收成侧边条";
+      hudStats.pillRoot.title = "累计 token " + percentage + "（" + tokenLoad + "，" + loadToneLabel + "）；点击打开面板，拖动可移动，拖到屏幕边缘会收成侧边条";
       hudStats.pillRoot.setAttribute(
         "aria-label",
-        "累计 token " + tokenLoad + "，" + loadToneLabel + "；消息 " + state.totalTurns + "，已脱水 " + state.hiddenCount + "，代码折叠 " + state.foldedCodeCount + "，虚拟文件 " + fileCount + "；点击打开面板，拖动可移动，拖到屏幕边缘会收成侧边条"
+        "累计 token " + percentage + "，上限占比；累计 " + tokenLoad + "，" + loadToneLabel + "；消息 " + state.totalTurns + "，已脱水 " + state.hiddenCount + "，代码折叠 " + state.foldedCodeCount + "，虚拟文件 " + fileCount + "；点击打开面板，拖动可移动，拖到屏幕边缘会收成侧边条"
       );
-      hudStats.pillCount.textContent = formatTokenCount(totalTokens);
+      hudStats.pillCount.textContent = percentage;
+      hudStats.pillRoot.title = percentage + " · " + hudStats.pillRoot.title;
+      hudStats.pillRoot.dataset["readoutSize"] = percentage.length > 5 ? "long" : "normal";
+      hudStats.usagePercent.textContent = percentage;
+      hudStats.usageDetail.textContent = totalTokens.toLocaleString("en-US") + (state.tokenLimit > 0 ? " / " + state.tokenLimit.toLocaleString("en-US") + " tokens" : " tokens · 未设上限");
+      hudStats.usageProgress.style.width = String(loadProgress * 100) + "%";
+      hudStats.usagePercent.dataset["loadTone"] = loadTone;
       hudStats.pillLoadProgress.setAttribute(
         "stroke-dashoffset",
         String(LOAD_RING_CIRCUMFERENCE * (1 - loadProgress))
@@ -11305,7 +11336,6 @@ ${contentText}`);
       );
       warningSearch.addEventListener("click", () => searchInput?.focus());
       warningLimit.addEventListener("click", () => {
-        if (advancedSettings) advancedSettings.open = true;
         tokenLimitInput?.focus();
         tokenLimitInput?.select();
       });
@@ -11645,14 +11675,25 @@ ${contentText}`);
         ["恢复默认设置"]
       );
       resetButton.addEventListener("click", resetAllSettings);
-      const advancedBody = el("div", { className: "advanced-body" }, [
+      const usagePercent = el("strong", { className: "usage-percent" }, ["0%"]);
+      const usageDetail = el("span", { className: "usage-detail" });
+      const usageProgress = el("span", { className: "usage-progress" });
+      const usageSection = el("div", { className: "usage-section" }, [
+        el("div", { className: "usage-heading" }, [
+          el("span", { className: "section-title" }, ["TOKEN 用量"]),
+          el("span", { className: "usage-caption" }, ["累计输入 + 输出"])
+        ]),
+        el("div", { className: "usage-readout" }, [usagePercent, usageDetail]),
+        el("div", { className: "usage-track", "aria-hidden": "true" }, [usageProgress]),
         el("div", { className: "control-row" }, [
           el("label", { for: "token-limit" }, ["token 提醒上限（0 关闭）"]),
           el("div", { className: "limit-control" }, [
             tokenLimitField,
             el("span", { className: "limit-unit" }, ["tokens"])
           ])
-        ]),
+        ])
+      ]);
+      const advancedBody = el("div", { className: "advanced-body" }, [
         el("div", { className: "control-row" }, [
           el("span", {}, ["活跃保留轮次"]),
           el("div", { className: "stepper" }, [stepDec, keepValue, stepInc])
@@ -11765,6 +11806,7 @@ ${contentText}`);
         },
         [
           panelHeader,
+          usageSection,
           statusStrip,
           warning,
           searchSection,
@@ -11809,6 +11851,9 @@ ${contentText}`);
         newChatLockButton,
         newChatLockStatus,
         pillCount: pillCountValue,
+        usagePercent,
+        usageDetail,
+        usageProgress,
         pillLoadProgress,
         liveRegion,
         signature: ""
@@ -14327,7 +14372,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.32";
+    const VERSION = "0.23.33";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
@@ -14703,16 +14748,16 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
         window.clearTimeout(timer);
         pendingTokenSettles.delete(key);
       }
-      forgetMessageMark(tokenLedger, provisional.scope, provisional.mark);
     }
     function messageIdentity(element, role, text) {
-      const messageId = (element.getAttribute("data-message-id") || element.closest("[data-message-id]")?.getAttribute("data-message-id") || "").trim();
+      const messageId = (element.getAttribute("data-message-id") || element.querySelector("[data-message-id]")?.getAttribute("data-message-id") || element.closest("[data-message-id]")?.getAttribute("data-message-id") || "").trim();
       if (messageId) return "id:" + messageId;
       return messageMark(role, text);
     }
     function scheduleMessageSettle(scope, mark) {
       const key = settleKey(scope, mark);
-      if (pendingTokenSettles.has(key)) return;
+      const previousTimer = pendingTokenSettles.get(key);
+      if (previousTimer !== void 0) window.clearTimeout(previousTimer);
       pendingTokenSettles.set(
         key,
         window.setTimeout(() => {
@@ -14723,6 +14768,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
             stillOnPage: isMarkStillOnPage(mark)
           })) {
             entry.settled = true;
+            delete entry.text;
             entry.ts = Date.now();
             scheduleTokenLedgerSave();
           }
@@ -14751,19 +14797,20 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
     function* countIndexedTokens() {
       const scope = tokenScope();
       const liveElements = /* @__PURE__ */ new Set();
-      const occurrences = /* @__PURE__ */ new Map();
       for (const record of turnTextIndex.getRecords()) {
         liveElements.add(record.element);
         const text = record.text;
         if (!text) continue;
         const role = getTurnRole(record.element);
-        const baseMark = messageIdentity(record.element, role, text);
-        const occurrence = occurrences.get(baseMark) ?? 0;
-        occurrences.set(baseMark, occurrence + 1);
-        const mark = baseMark + "#" + occurrence;
+        const identity = messageIdentity(record.element, role, text);
+        if (tokenLedger[scope]?.entries[identity]?.settled === true) continue;
+        const provisional = provisionalMarks.get(record.element);
+        const mark = identity.startsWith("id:") ? identity : provisional?.scope === scope && !tokenLedger[scope]?.entries[provisional.mark]?.settled && provisional.mark.startsWith(role === "user" ? "u:" : "a:") && (text.startsWith(provisional.text) || provisional.text.startsWith(text)) ? provisional.mark : resolveMessageMark(tokenLedger, scope, identity, text);
+        if (tokenLedger[scope]?.entries[mark]) {
+          if (linkMessageMark(tokenLedger, scope, identity, mark)) scheduleTokenLedgerSave();
+        }
         if (tokenLedger[scope]?.entries[mark]?.settled === true) continue;
         yield;
-        const provisional = provisionalMarks.get(record.element);
         if (provisional !== void 0 && provisional.mark === mark) {
           if (provisional.text === text) continue;
           provisional.text = text;
@@ -14775,7 +14822,8 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
             {
               input: role === "user" ? tokens2 : 0,
               output: role === "assistant" ? tokens2 : 0,
-              settled: false
+              settled: false,
+              ...!identity.startsWith("id:") ? { text } : {}
             },
             Date.now()
           );
@@ -14794,7 +14842,8 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
           {
             input: role === "user" ? tokens : 0,
             output: role === "assistant" ? tokens : 0,
-            settled: false
+            settled: false,
+            ...!identity.startsWith("id:") ? { text } : {}
           },
           Date.now()
         );
