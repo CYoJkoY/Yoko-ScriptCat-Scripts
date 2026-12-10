@@ -530,6 +530,14 @@ ChatGPT 的侧边栏按钮与导航行不属于推理控件。引擎会跳过导
 
 ## 版本记录
 
+### 0.23.29
+
+**修复主内容区被误判为导航区导致 ChatGPT 思考开关完全不记录。**
+
+- 导航区识别原来用 `[class*='sidebar' i]` 匹配任意 class 子串；ChatGPT 主栏的 class 里带有 `--sidebar-width` 之类的布局 CSS 变量，整个对话区因此被当成侧栏，点击在捕获阶段就被丢弃。
+- 改为只匹配名为 `sidebar` 的独立 class token（`[class~='sidebar' i]`），`nav`、`aside`、`[role='navigation']`、`#app-shell-sidebar` 与 `data-testid` 规则保持不变。
+- 新增回归用例：在主栏 class 含 sidebar CSS 变量的结构里点击思考开关，仍会写入推理记忆。
+
 ### 0.23.28
 
 **修复 ChatGPT 提前提交思考状态及点击按钮子节点时漏记。**

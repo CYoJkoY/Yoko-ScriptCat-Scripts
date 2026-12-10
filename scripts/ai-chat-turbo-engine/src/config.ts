@@ -169,7 +169,11 @@ export const NAVIGATION_CHROME_SELECTOR = [
   "[role='navigation']",
   "#app-shell-sidebar",
   "[data-testid*='sidebar' i]",
-  "[class*='sidebar' i]",
+  // ChatGPT's main column carries layout CSS variables such as
+  // `--sidebar-width` in its class attribute, so a substring match would
+  // treat the whole conversation area as navigation chrome. Only class
+  // tokens that name the sidebar itself count.
+  "[class~='sidebar' i]",
 ].join(", ");
 // 弹层里可能被选中的项：只用于找回上次的选项，不依赖任何文案关键词
 export const CHOICE_OPTION_SELECTOR =
