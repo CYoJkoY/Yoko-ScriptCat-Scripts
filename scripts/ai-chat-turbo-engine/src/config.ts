@@ -141,6 +141,8 @@ export const REASONING_CONTROL_PATTERN =
   /深度思考|深度推理|思考|推理|思维链|thinking|reasoning|think harder|effort|智商|extended thinking/i;
 export const REASONING_CONTROL_SELECTOR = [
   "button",
+  "input[type='checkbox']",
+  "input[type='radio']",
   "[role='button']",
   "[role='switch']",
   "[role='checkbox']",

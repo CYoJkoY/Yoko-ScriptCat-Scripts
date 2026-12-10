@@ -87,6 +87,7 @@ export interface HudDeps {
   currentPlatform: PlatformDefinition;
   version: string;
   reasoningStatusNode: HTMLElement;
+  reasoningDiagnosticsNode: HTMLElement;
   toolStatusNode: HTMLElement;
   codeBlocks: Pick<
     CodeBlockUtils,
@@ -94,7 +95,11 @@ export interface HudDeps {
   >;
   reasoning: Pick<
     ReasoningUtils,
-    "attachStatusNode" | "scheduleReasoningRestore" | "renderReasoningStatus"
+    | "attachStatusNode"
+    | "attachDiagnosticsNode"
+    | "scheduleReasoningRestore"
+    | "renderReasoningStatus"
+    | "renderDiagnostics"
   >;
   toolMemory: Pick<
     ToolMemoryUtils,
@@ -272,6 +277,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
     currentPlatform,
     version: VERSION,
     reasoningStatusNode,
+    reasoningDiagnosticsNode,
     toolStatusNode,
     codeBlocks,
     reasoning,
@@ -657,6 +663,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
     state.hudOpen = next;
     applyPanelState(next);
     if (next) {
+      reasoning.renderDiagnostics();
       searchInput?.focus();
     } else {
       restoreFocus();
@@ -980,6 +987,7 @@ export function createHudUtils(deps: HudDeps): HudUtils {
 
   function buildHUD(): void {
     reasoning.attachStatusNode(reasoningStatusNode);
+    reasoning.attachDiagnosticsNode(reasoningDiagnosticsNode);
     toolMemory.attachStatusNode(toolStatusNode);
     if (isEngineDormant()) return;
     if (hudRootElement?.isConnected && hudStats) {
@@ -1567,6 +1575,14 @@ export function createHudUtils(deps: HudDeps): HudUtils {
       ]),
       resetButton,
     ]);
+    const diagnosticsSection = el("div", { className: "diagnostics" }, [
+      el("div", { className: "section-title" }, ["推理记忆诊断"]),
+      el("p", { className: "settings-hint" }, [
+        "只读快照：显示当前识别到的控件与最近的还原结果。",
+      ]),
+      reasoningDiagnosticsNode,
+    ]);
+    advancedBody.append(diagnosticsSection);
     advancedSettings = el(
       "details",
       { className: "section advanced", id: "advanced-settings" },

@@ -204,6 +204,7 @@ export function initializeEngine(): void {
   }
 
   const reasoningStatusNode = el("div", { className: "reasoning-status", role: "status" }, []);
+  const reasoningDiagnosticsNode = el("div", { className: "reasoning-diagnostics" }, []);
   const toolStatusNode = el("div", { className: "reasoning-status", role: "status" }, []);
 
   const composer = createComposerUtils({ currentPlatform });
@@ -331,6 +332,7 @@ export function initializeEngine(): void {
     currentPlatform,
     version: VERSION,
     reasoningStatusNode,
+    reasoningDiagnosticsNode,
     toolStatusNode,
     codeBlocks,
     reasoning,

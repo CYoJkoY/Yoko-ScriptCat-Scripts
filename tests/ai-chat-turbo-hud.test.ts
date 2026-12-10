@@ -98,6 +98,7 @@ interface HudFixture {
   requestCodeScanForTurn: ReturnType<typeof vi.fn>;
   newChatLockToggle: ReturnType<typeof vi.fn>;
   newChatLockDeactivate: ReturnType<typeof vi.fn>;
+  renderDiagnostics: ReturnType<typeof vi.fn>;
   emitNewChatLock: (snapshot: NewChatLockSnapshot) => void;
 }
 
@@ -121,6 +122,7 @@ function createHud(
   });
   const newChatLockToggle = vi.fn(async () => undefined);
   const newChatLockDeactivate = vi.fn();
+  const renderDiagnostics = vi.fn();
   const newChatLockListeners = new Set<
     (snapshot: NewChatLockSnapshot) => void
   >();
@@ -130,12 +132,15 @@ function createHud(
     currentPlatform: platform,
     version: "0.17.1",
     reasoningStatusNode: document.createElement("div"),
+    reasoningDiagnosticsNode: document.createElement("div"),
     toolStatusNode: document.createElement("div"),
     codeBlocks: { requestCodeScan: vi.fn(), requestCodeScanForTurn },
     reasoning: {
       attachStatusNode: vi.fn(),
+      attachDiagnosticsNode: vi.fn(),
       scheduleReasoningRestore: vi.fn(),
       renderReasoningStatus: vi.fn(),
+      renderDiagnostics,
     },
     toolMemory: {
       attachStatusNode: vi.fn(),
@@ -195,6 +200,7 @@ function createHud(
     requestCodeScanForTurn,
     newChatLockToggle,
     newChatLockDeactivate,
+    renderDiagnostics,
     emitNewChatLock: (snapshot) => {
       for (const listener of newChatLockListeners) listener(snapshot);
     },
@@ -425,6 +431,21 @@ describe("HUD sidebar peek delays", () => {
 });
 
 describe("HUD theme", () => {
+  it("renders read-only reasoning diagnostics and refreshes them on open", () => {
+    const { shadow, hud, renderDiagnostics } = createHud();
+    const advanced = shadow.getElementById("advanced-settings");
+    expect(advanced?.querySelector(".diagnostics")).not.toBeNull();
+    expect(advanced?.textContent).toContain("推理记忆诊断");
+    expect(advanced?.querySelector(".diagnostics button")).toBeNull();
+    expect(advanced?.querySelector(".diagnostics input")).toBeNull();
+
+    renderDiagnostics.mockClear();
+    hud.togglePanel(true);
+    expect(renderDiagnostics).toHaveBeenCalledTimes(1);
+    hud.togglePanel(true);
+    expect(renderDiagnostics).toHaveBeenCalledTimes(1);
+  });
+
   it("follows the host theme in auto mode and lets a manual choice win", () => {
     document.documentElement.classList.add("dark");
     const { state, shadow, hud } = createHud();
