@@ -66,6 +66,8 @@ interface HudRefs {
   hidden: HTMLElement;
   folded: HTMLElement;
   files: HTMLElement;
+  tokenInput: HTMLElement;
+  tokenOutput: HTMLElement;
   totalStatusItem: HTMLElement;
   warning: HTMLElement;
   warningText: HTMLElement;
@@ -268,6 +270,14 @@ function resolveLoadTone(
   if (loadRatio >= 1) return "critical";
   if (loadRatio >= LOAD_WARNING_RATIO) return "warning";
   return "normal";
+}
+
+/** Compact display for a cumulative token count: 1234 stays exact. */
+export function formatTokenCount(value: number): string {
+  const count = Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+  if (count >= 1_000_000) return (count / 1_000_000).toFixed(1) + "M";
+  if (count >= 10_000) return (count / 1_000).toFixed(1) + "k";
+  return String(count);
 }
 
 export function createHudUtils(deps: HudDeps): HudUtils {
@@ -523,6 +533,10 @@ export function createHudUtils(deps: HudDeps): HudUtils {
       "|" +
       String(fileCount) +
       "|" +
+      String(state.tokenInput) +
+      "|" +
+      String(state.tokenOutput) +
+      "|" +
       String(state.messageLimit);
     if (hudStats.signature === hudSignature) return;
     hudStats.signature = hudSignature;
@@ -531,6 +545,8 @@ export function createHudUtils(deps: HudDeps): HudUtils {
     hudStats.hidden.textContent = String(state.hiddenCount);
     hudStats.folded.textContent = String(state.foldedCodeCount);
     hudStats.files.textContent = String(fileCount);
+    hudStats.tokenInput.textContent = formatTokenCount(state.tokenInput);
+    hudStats.tokenOutput.textContent = formatTokenCount(state.tokenOutput);
 
     const loadProgress = Math.min(
       1,
@@ -1083,6 +1099,8 @@ export function createHudUtils(deps: HudDeps): HudUtils {
     const hiddenVal = el("strong", { className: "status-value" }, ["0"]);
     const foldedVal = el("strong", { className: "status-value" }, ["0"]);
     const filesVal = el("strong", { className: "status-value" }, ["0"]);
+    const tokenInputVal = el("strong", { className: "status-value" }, ["0"]);
+    const tokenOutputVal = el("strong", { className: "status-value" }, ["0"]);
 
     const totalStatusItem = el("div", { className: "status-item" }, [
       el("span", { className: "status-label" }, ["消息总数"]),
@@ -1101,6 +1119,14 @@ export function createHudUtils(deps: HudDeps): HudUtils {
       el("div", { className: "status-item" }, [
         el("span", { className: "status-label" }, ["虚拟文件"]),
         filesVal,
+      ]),
+      el("div", { className: "status-item" }, [
+        el("span", { className: "status-label" }, ["输入 token"]),
+        tokenInputVal,
+      ]),
+      el("div", { className: "status-item" }, [
+        el("span", { className: "status-label" }, ["输出 token"]),
+        tokenOutputVal,
       ]),
     ]);
 
@@ -1703,6 +1729,8 @@ export function createHudUtils(deps: HudDeps): HudUtils {
       hidden: hiddenVal,
       folded: foldedVal,
       files: filesVal,
+      tokenInput: tokenInputVal,
+      tokenOutput: tokenOutputVal,
       totalStatusItem,
       warning,
       warningText,

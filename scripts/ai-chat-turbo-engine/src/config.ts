@@ -72,6 +72,8 @@ export const STORAGE_KEY_POS = "ai_turbo_pill_pos";
 /** Screen edge the HUD is docked to, absent when it floats freely. */
 export const STORAGE_KEY_DOCK = "ai_turbo_hud_dock";
 export const STORAGE_KEY_CONFIG = "ai_turbo_engine_config";
+/** Cumulative per-conversation token ledger, keyed by chat route. */
+export const STORAGE_KEY_TOKEN_LEDGER = "ai_turbo_token_ledger";
 export const VIRTUAL_FILE_THRESHOLD = 1500;
 /** Gap in px between the composer top edge and a sibling that belongs to it. */
 export const COMPOSER_VISUAL_GAP = 48;
@@ -81,6 +83,10 @@ export const STREAMING_IDLE_DELAY = 1500;
 export const THROTTLE_INTERVAL = 80;
 /** Delay before incremental text re-indexing of changed turns. */
 export const TEXT_INDEX_INTERVAL = 450;
+/** Debounce for writing the cumulative token ledger to localStorage. */
+export const TOKEN_LEDGER_SAVE_DELAY = 800;
+/** A message that stopped changing for this long is final and marked settled. */
+export const TOKEN_SETTLE_DELAY = 2000;
 /** Wall-clock budget for one incremental text extraction slice. */
 export const TEXT_INDEX_FRAME_BUDGET = 8;
 /** Throttle for code block re-scan after content mutations. */

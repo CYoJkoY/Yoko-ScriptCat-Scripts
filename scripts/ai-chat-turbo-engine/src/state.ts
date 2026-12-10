@@ -63,6 +63,8 @@ export interface EngineState extends PersistedEngineConfig {
   hiddenCount: number;
   foldedCodeCount: number;
   indexedTurns: TurnRecord[];
+  tokenInput: number;
+  tokenOutput: number;
 }
 
 function clampSidebarPeekDelay(rawDelay: unknown, fallback: number): number {
@@ -93,6 +95,8 @@ export function createEngineState(): EngineState {
     hiddenCount: 0,
     foldedCodeCount: 0,
     indexedTurns: [],
+    tokenInput: 0,
+    tokenOutput: 0,
   };
 }
 

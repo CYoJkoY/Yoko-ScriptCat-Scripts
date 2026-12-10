@@ -278,13 +278,20 @@ describe("HUD panel structure", () => {
     expect(subtitle?.textContent).not.toContain("0.0.0");
   });
 
-  it("renders the four status cards and advanced settings closed by default", () => {
+  it("renders the six status cards and advanced settings closed by default", () => {
     const { shadow, panel } = createHud();
     const labels = Array.from(
       panel.querySelectorAll(".status-label"),
       (node) => node.textContent,
     );
-    expect(labels).toEqual(["消息总数", "已脱水", "代码折叠", "虚拟文件"]);
+    expect(labels).toEqual([
+      "消息总数",
+      "已脱水",
+      "代码折叠",
+      "虚拟文件",
+      "输入 token",
+      "输出 token",
+    ]);
 
     const order = [
       "历史检索",

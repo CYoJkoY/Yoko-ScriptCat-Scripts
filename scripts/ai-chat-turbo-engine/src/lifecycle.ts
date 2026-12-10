@@ -1,5 +1,21 @@
 import { createTurnUtils } from "./core/turns";
 import { createTurnTextIndex } from "./core/turn-index";
+import {
+  MESSAGE_OVERHEAD_TOKENS,
+  canSettleMessage,
+  createIncrementalTokenCounter,
+  messageMark,
+  type IncrementalTokenCounter,
+} from "./core/message-tokens";
+import {
+  forgetMessageMark,
+  loadTokenLedger,
+  pruneTokenLedger,
+  recordMessageTokens,
+  saveTokenLedger,
+  sumConversationTokens,
+  type TokenLedger,
+} from "./storage/token-ledger";
 import { createMotionQuiet } from "./core/motion-quiet";
 import { createSidebarPeek } from "./core/sidebar-peek";
 import { classifyMutations } from "./core/mutation-classify";
@@ -44,6 +60,8 @@ import {
   STYLE_ID,
   TEXT_INDEX_FRAME_BUDGET,
   TEXT_INDEX_INTERVAL,
+  TOKEN_LEDGER_SAVE_DELAY,
+  TOKEN_SETTLE_DELAY,
   TURN_MARKER_ATTRIBUTES,
   THROTTLE_INTERVAL,
   TURN_DISCOVERY_RETRY_INTERVAL,
@@ -147,6 +165,17 @@ export function initializeEngine(): void {
   });
   const turnTextIndex = createTurnTextIndex({ extract: extractTurnText });
   const navigationTracker = createNavigationTracker(window.location);
+  /*
+   * Cumulative tokens are kept per conversation and per message mark. The
+   * ledger is read once per boot and written back debounced, so reopening a
+   * chat restores its totals instead of recounting what is still on screen.
+   */
+  const tokenLedger: TokenLedger = loadTokenLedger();
+  // This runs in a page, not in Node: timer handles are numbers. The alias
+  // keeps that explicit even when a Node-flavoured type program includes the
+  // file, where the global `setTimeout` would otherwise return `Timeout`.
+  type TimerHandle = number;
+  let tokenLedgerSaveTimer: TimerHandle | null = null;
   // 用户手动恢复过的轮次：即使仍在保留轮次之外也不再脱水，避免阅读被打断
   const restoredTurns = new Set<Element>();
   // 由引擎施加过脱水的轮次；恢复（含点击）时据此补扫该轮的代码块
@@ -154,16 +183,16 @@ export function initializeEngine(): void {
   let isSubmitting = false;
 
   let observer: MutationObserver | null = null;
-  let scheduleTimer: ReturnType<typeof setTimeout> | null = null;
-  let textIndexTimer: ReturnType<typeof setTimeout> | null = null;
+  let scheduleTimer: TimerHandle | null = null;
+  let textIndexTimer: TimerHandle | null = null;
   let textIndexFrame: number | null = null;
   // Capsule mounting is deferred with a frame budget: opening a long history
   // marks every turn as new at once, and a synchronous scan would serialize
   // the whole conversation before first paint.
   let capsuleFrame: number | null = null;
   const pendingCapsuleTurns = new Set<Element>();
-  let codeScanTimer: ReturnType<typeof setTimeout> | null = null;
-  let turnDiscoveryTimer: ReturnType<typeof setInterval> | null = null;
+  let codeScanTimer: TimerHandle | null = null;
+  let turnDiscoveryTimer: TimerHandle | null = null;
   let lastUpdateTime = 0;
   let lastCodeScanTime = 0;
   let fullTurnSyncRequested = true;
@@ -173,6 +202,52 @@ export function initializeEngine(): void {
   let routeWatcherBound = false;
   let viewportListenersBound = false;
   let loadListenerBound = false;
+
+  /**
+   * Route key of the ledger: host, path, and query identify one chat. Two
+   * tabs on the same chat share the entry, and recording a mark twice is
+   * idempotent, so they cannot inflate each other's totals.
+   */
+  function tokenScope(): string {
+    const location = window.location;
+    return location.hostname + location.pathname + location.search;
+  }
+
+  function restoreTokenTotals(): void {
+    const totals = sumConversationTokens(tokenLedger[tokenScope()]);
+    state.tokenInput = totals.inputTokens;
+    state.tokenOutput = totals.outputTokens;
+  }
+
+  function saveTokenLedgerNow(): void {
+    if (tokenLedgerSaveTimer !== null) {
+      window.clearTimeout(tokenLedgerSaveTimer);
+      tokenLedgerSaveTimer = null;
+    }
+    pruneTokenLedger(tokenLedger);
+    saveTokenLedger(tokenLedger);
+  }
+
+  /**
+   * Debounce the ledger write. `force` also drops every provisional entry
+   * first, which is what the page-exit handlers want: an unfinished answer
+   * is re-measured on the next visit, while every settled message stays.
+   */
+  function scheduleTokenLedgerSave(force = false): void {
+    if (force) {
+      for (const element of Array.from(provisionalMarks.keys())) {
+        dropProvisionalMark(element);
+      }
+      pendingTokenSettles.clear();
+      saveTokenLedgerNow();
+      return;
+    }
+    if (tokenLedgerSaveTimer !== null) return;
+    tokenLedgerSaveTimer = window.setTimeout(() => {
+      tokenLedgerSaveTimer = null;
+      saveTokenLedgerNow();
+    }, TOKEN_LEDGER_SAVE_DELAY);
+  }
 
   type ElementTagName = keyof HTMLElementTagNameMap;
 
@@ -491,6 +566,188 @@ export function initializeEngine(): void {
     return null;
   }
 
+  /*
+   * A message is final once its text stayed the same for TOKEN_SETTLE_DELAY
+   * and a later message exists: the last message of a chat may still be
+   * generating, and a slow model can pause far longer than that delay. A
+   * streaming answer keeps one stable mark while it grows: its provisional
+   * count is replaced by an incremental counter, and only the final value is
+   * settled and never replaced again.
+   */
+  interface ProvisionalMessage {
+    scope: string;
+    mark: string;
+    text: string;
+    counter: IncrementalTokenCounter;
+  }
+  const provisionalMarks = new Map<Element, ProvisionalMessage>();
+  const pendingTokenSettles = new Map<string, TimerHandle>();
+
+  function settleKey(scope: string, mark: string): string {
+    return scope + "\n" + mark;
+  }
+
+  function dropProvisionalMark(element: Element): void {
+    const provisional = provisionalMarks.get(element);
+    if (provisional === undefined) return;
+    provisionalMarks.delete(element);
+    const key = settleKey(provisional.scope, provisional.mark);
+    const timer = pendingTokenSettles.get(key);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      pendingTokenSettles.delete(key);
+    }
+    forgetMessageMark(tokenLedger, provisional.scope, provisional.mark);
+  }
+
+  /**
+   * Stable identity of one message. A site-provided message id survives
+   * history pruning and re-renders; the role plus a content fingerprint is
+   * the fallback, and identical repeated messages are told apart by their
+   * DOM order only among messages still present.
+   */
+  function messageIdentity(
+    element: Element,
+    role: "user" | "assistant",
+    text: string,
+  ): string {
+    const messageId = (
+      element.getAttribute("data-message-id") ||
+      element.closest("[data-message-id]")?.getAttribute("data-message-id") ||
+      ""
+    ).trim();
+    if (messageId) return "id:" + messageId;
+    return messageMark(role, text);
+  }
+
+  /**
+   * Promote a provisional entry to final once its text stopped changing and
+   * another message followed it. Settled entries are never replaced again,
+   * which is what makes the total cumulative rather than a DOM recount.
+   */
+  function scheduleMessageSettle(scope: string, mark: string): void {
+    const key = settleKey(scope, mark);
+    if (pendingTokenSettles.has(key)) return;
+    pendingTokenSettles.set(
+      key,
+      window.setTimeout(() => {
+        pendingTokenSettles.delete(key);
+        const entry = tokenLedger[scope]?.entries[mark];
+        if (
+          entry !== undefined &&
+          !entry.settled &&
+          canSettleMessage({
+            followedByAnotherMessage: isFollowedByAnotherMessage(mark),
+            stillOnPage: isMarkStillOnPage(mark),
+          })
+        ) {
+          entry.settled = true;
+          entry.ts = Date.now();
+          scheduleTokenLedgerSave();
+        }
+        requestTextIndexSoon();
+      }, TOKEN_SETTLE_DELAY),
+    );
+  }
+
+  /** The trailing message of the chat is never settled by a timer. */
+  function findMarkIndex(mark: string): number {
+    const records = turnTextIndex.getRecords();
+    for (let index = 0; index < records.length; index++) {
+      const record = records[index];
+      if (!record?.text) continue;
+      if (provisionalMarks.get(record.element)?.mark !== mark) continue;
+      return index;
+    }
+    return -1;
+  }
+
+  function isFollowedByAnotherMessage(mark: string): boolean {
+    const index = findMarkIndex(mark);
+    if (index === -1) return false;
+    return turnTextIndex
+      .getRecords()
+      .slice(index + 1)
+      .some((later) => later.text.length > 0);
+  }
+
+  function isMarkStillOnPage(mark: string): boolean {
+    return findMarkIndex(mark) !== -1;
+  }
+
+  /** Fold every indexed message into the cumulative token ledger. */
+  function recordIndexedTokens(): void {
+    const scope = tokenScope();
+    const liveElements = new Set<Element>();
+    // The same text can legitimately appear twice; the occurrence suffix keeps
+    // the two messages apart without making the mark depend on DOM pruning.
+    const occurrences = new Map<string, number>();
+    let changed = false;
+    for (const record of turnTextIndex.getRecords()) {
+      liveElements.add(record.element);
+      const text = record.text;
+      if (!text) continue;
+      const role = getTurnRole(record.element);
+      const baseMark = messageIdentity(record.element, role, text);
+      const occurrence = occurrences.get(baseMark) ?? 0;
+      occurrences.set(baseMark, occurrence + 1);
+      const mark = baseMark + "#" + occurrence;
+      if (tokenLedger[scope]?.entries[mark]?.settled === true) continue;
+
+      const provisional = provisionalMarks.get(record.element);
+      if (provisional !== undefined && provisional.mark === mark) {
+        // The same message grew: recount incrementally, reusing the pieces
+        // that are already final instead of re-encoding the whole answer.
+        if (provisional.text === text) continue;
+        provisional.text = text;
+        const tokens = provisional.counter.update(text) + MESSAGE_OVERHEAD_TOKENS;
+        recordMessageTokens(
+          tokenLedger,
+          scope,
+          mark,
+          {
+            input: role === "user" ? tokens : 0,
+            output: role === "assistant" ? tokens : 0,
+            settled: false,
+          },
+          Date.now(),
+        );
+        scheduleMessageSettle(scope, mark);
+        changed = true;
+        continue;
+      }
+      if (provisional !== undefined) {
+        // The mark itself changed (edited message): replace the old entry.
+        dropProvisionalMark(record.element);
+      }
+
+      const counter = createIncrementalTokenCounter();
+      const tokens = counter.update(text) + MESSAGE_OVERHEAD_TOKENS;
+      recordMessageTokens(
+        tokenLedger,
+        scope,
+        mark,
+        {
+          input: role === "user" ? tokens : 0,
+          output: role === "assistant" ? tokens : 0,
+          settled: false,
+        },
+        Date.now(),
+      );
+      provisionalMarks.set(record.element, { scope, mark, text, counter });
+      scheduleMessageSettle(scope, mark);
+      changed = true;
+    }
+    for (const element of Array.from(provisionalMarks.keys())) {
+      if (!liveElements.has(element)) dropProvisionalMark(element);
+    }
+    if (!changed) return;
+    const totals = sumConversationTokens(tokenLedger[scope]);
+    state.tokenInput = totals.inputTokens;
+    state.tokenOutput = totals.outputTokens;
+    scheduleTokenLedgerSave();
+  }
+
   /**
    * Run one incremental extraction slice. The time budget keeps a long
    * conversation from blocking paint; the rest continues next frame.
@@ -507,6 +764,7 @@ export function initializeEngine(): void {
       });
       return;
     }
+    recordIndexedTokens();
     hud?.updateHudDashboard();
   }
 
@@ -552,6 +810,7 @@ export function initializeEngine(): void {
 
     if (options.force === true) {
       const remaining = turnTextIndex.flush();
+      recordIndexedTokens();
       hud?.updateHudDashboard();
       return remaining;
     }
@@ -559,6 +818,7 @@ export function initializeEngine(): void {
     const remaining = turnTextIndex.flush({
       budgetMs: TEXT_INDEX_FRAME_BUDGET,
     });
+    if (remaining === 0) recordIndexedTokens();
     if (remaining > 0 && textIndexTimer === null && textIndexFrame === null) {
       textIndexFrame = window.requestAnimationFrame(() => {
         textIndexFrame = null;
@@ -655,10 +915,17 @@ export function initializeEngine(): void {
       capsuleFrame = null;
     }
     turnTextIndex.clear();
+    for (const element of Array.from(provisionalMarks.keys())) {
+      dropProvisionalMark(element);
+    }
+    // Leaving the chat keeps what is final there; the next visit restores it
+    // and re-measures only the answer that was still streaming.
+    saveTokenLedgerNow();
     restoredTurns.clear();
     dehydratedTurns.clear();
     resetVirtualFilesForNavigation();
     fullTurnSyncRequested = true;
+    restoreTokenTotals();
   }
 
   /**
@@ -825,6 +1092,9 @@ export function initializeEngine(): void {
       window.clearInterval(turnDiscoveryTimer);
       turnDiscoveryTimer = null;
     }
+    scheduleTokenLedgerSave(true);
+    pendingTokenSettles.clear();
+    provisionalMarks.clear();
     turnTextIndex.clear();
     restoredTurns.clear();
     dehydratedTurns.clear();
@@ -890,6 +1160,23 @@ export function initializeEngine(): void {
   function bindGlobalListeners(): void {
     if (globalListenersBound) return;
     globalListenersBound = true;
+
+    /*
+     * The debounced ledger write may still be pending when the page goes
+     * away. `pagehide` fires for navigation, reload, and the back/forward
+     * cache; a hidden tab is flushed too, because mobile hosts can kill it
+     * without another event. Both handlers only act while the engine is
+     * active and a write is pending.
+     */
+    const flushTokenLedger = (): void => {
+      if (isEngineDormant() || tokenLedgerSaveTimer === null) return;
+      scheduleTokenLedgerSave(true);
+    };
+    window.addEventListener("pagehide", flushTokenLedger);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushTokenLedger();
+    });
+
     window.addEventListener(
       "keydown",
       (event) => {
@@ -984,6 +1271,7 @@ export function initializeEngine(): void {
     setEngineActive(true);
 
     loadSavedConfig(state);
+    restoreTokenTotals();
     injectStyles();
     hud?.buildHUD();
     codeBlocks.observeCodeLayout();
