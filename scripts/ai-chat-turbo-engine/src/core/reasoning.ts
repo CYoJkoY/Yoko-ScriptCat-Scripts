@@ -109,6 +109,14 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   let reasoningSettleTimer = 0;
   const toggleRecordTimers: number[] = [];
   let toggleRecordToken = 0;
+  let chatGptToggleBefore: {
+    control: HTMLElement;
+    key: string;
+    label: string;
+    on: boolean;
+    route: string;
+    at: number;
+  } | null = null;
   // 最近点开的控件：弹层里的选项点击时用来把“哪个控件的哪个选项”配对
   let reasoningMenuTrigger: HTMLElement | null = null;
   let reasoningMenuTriggerAt = 0;
@@ -1224,15 +1232,16 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
 
   function cancelToggleRecord(): void {
     toggleRecordToken += 1;
+    chatGptToggleBefore = null;
     for (const timer of toggleRecordTimers.splice(0)) window.clearTimeout(timer);
   }
 
-  function observeToggleResult(control: HTMLElement): void {
+  function observeToggleResult(control: HTMLElement, initialState?: boolean): void {
     cancelToggleRecord();
     const token = toggleRecordToken;
     const route = `${location.origin}${location.pathname}`;
     const chatGpt = isChatGptHost();
-    const before = chatGpt ? controlOnState(control) : null;
+    const before = chatGpt ? initialState ?? controlOnState(control) : null;
     const identity: ReasoningRecord = {
       mode: "toggle",
       key: controlKey(control),
@@ -1317,7 +1326,42 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       .find((control) => isChatGptRestoreControl(control, "choice") && belongsToTrigger(control)) ?? null;
   }
 
+  function reasoningClickControl(target: Element): HTMLElement | null {
+    const interactive = target.closest(
+      "button, [role='button'], [role='switch'], [role='checkbox'], [role='radio'], [role='menuitemradio'], [role='menuitem'], [role='option']",
+    );
+    const control = interactive ?? target.closest(REASONING_CONTROL_SELECTOR);
+    return control instanceof HTMLElement ? control : null;
+  }
+
+  function captureChatGptToggleBefore(event: Event): void {
+    if (event.type !== "pointerdown" && event.type !== "keydown") return;
+    chatGptToggleBefore = null;
+    if (event.type === "keydown" && !(event instanceof KeyboardEvent &&
+      (event.key === "Enter" || event.key === " ") && !event.repeat)) return;
+    if (!isChatGptHost() || isEngineDormant() || !state.rememberReasoning) return;
+    if (applyingReasoning && !event.isTrusted) return;
+    const target = event.target;
+    if (!(target instanceof Element) || isInsideTurboUI(target) ||
+      isInsideNavigationChrome(target) || target.closest(REASONING_MENU_SELECTOR) ||
+      isToolControlElement(target) || toolScope.isInside(target)) return;
+    const control = reasoningClickControl(target);
+    if (!control || isNavigationControl(control) || !isReasoningControl(control) ||
+      !chatGptComposer()?.contains(control)) return;
+    const on = explicitToggleState(control);
+    if (on === null) return;
+    chatGptToggleBefore = {
+      control,
+      key: controlKey(control),
+      label: controlLabel(control),
+      on,
+      route: `${location.origin}${location.pathname}`,
+      at: Date.now(),
+    };
+  }
+
   function handleRestoreInteraction(event: Event): void {
+    captureChatGptToggleBefore(event);
     if ((!reasoningRestoreObserver && !applyingReasoning) || !event.isTrusted) return;
     if (isEngineDormant() || !state.rememberReasoning) return;
     if (isInsideTurboUI(event.target)) return;
@@ -1354,8 +1398,8 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (pairOptionClick(target)) return;
     // 弹层里的项不单独记：它的效果会体现在控件的文案上
     if (target.closest(REASONING_MENU_SELECTOR)) return;
-    const control = target.closest(REASONING_CONTROL_SELECTOR);
-    if (!(control instanceof HTMLElement)) return;
+    const control = reasoningClickControl(target);
+    if (!control) return;
     if (isNavigationControl(control)) return;
 
     const startedAt = Date.now();
@@ -1365,9 +1409,15 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (isChatGptHost()) {
       if (!chatGptComposer()?.contains(control) || !keywordMatch) return;
       if (explicitToggleState(control) !== null) {
+        const before = chatGptToggleBefore;
+        chatGptToggleBefore = null;
+        const sameControl = before && (before.control === control ||
+          (before.key ? before.key === controlKey(control) : before.label === labelBefore));
+        const initialState = sameControl && before.route === `${location.origin}${location.pathname}` &&
+          startedAt - before.at <= 20000 ? before.on : undefined;
         stopReasoningRestore();
         reasoningMenuTrigger = null;
-        observeToggleResult(control);
+        observeToggleResult(control, initialState);
         return;
       }
       if (!hasPopupSemantics(control)) return;
