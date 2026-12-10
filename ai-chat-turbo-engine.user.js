@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.27
+// @version      0.23.28
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -4884,6 +4884,7 @@ ${CODE_FENCE}
     let reasoningSettleTimer = 0;
     const toggleRecordTimers = [];
     let toggleRecordToken = 0;
+    let chatGptToggleBefore = null;
     let reasoningMenuTrigger = null;
     let reasoningMenuTriggerAt = 0;
     let reasoningMenuTriggerLabel = "";
@@ -5826,14 +5827,15 @@ ${CODE_FENCE}
     }
     function cancelToggleRecord() {
       toggleRecordToken += 1;
+      chatGptToggleBefore = null;
       for (const timer of toggleRecordTimers.splice(0)) window.clearTimeout(timer);
     }
-    function observeToggleResult(control) {
+    function observeToggleResult(control, initialState) {
       cancelToggleRecord();
       const token = toggleRecordToken;
       const route = `${location.origin}${location.pathname}`;
       const chatGpt = isChatGptHost();
-      const before = chatGpt ? controlOnState(control) : null;
+      const before = chatGpt ? initialState ?? controlOnState(control) : null;
       const identity = {
         mode: "toggle",
         key: controlKey(control),
@@ -5912,7 +5914,36 @@ ${CODE_FENCE}
       if (!composer) return null;
       return Array.from(composer.querySelectorAll(REASONING_CONTROL_SELECTOR)).find((control) => isChatGptRestoreControl(control, "choice") && belongsToTrigger(control)) ?? null;
     }
+    function reasoningClickControl(target) {
+      const interactive = target.closest(
+        "button, [role='button'], [role='switch'], [role='checkbox'], [role='radio'], [role='menuitemradio'], [role='menuitem'], [role='option']"
+      );
+      const control = interactive ?? target.closest(REASONING_CONTROL_SELECTOR);
+      return control instanceof HTMLElement ? control : null;
+    }
+    function captureChatGptToggleBefore(event) {
+      if (event.type !== "pointerdown" && event.type !== "keydown") return;
+      chatGptToggleBefore = null;
+      if (event.type === "keydown" && !(event instanceof KeyboardEvent && (event.key === "Enter" || event.key === " ") && !event.repeat)) return;
+      if (!isChatGptHost() || isEngineDormant() || !state.rememberReasoning) return;
+      if (applyingReasoning && !event.isTrusted) return;
+      const target = event.target;
+      if (!(target instanceof Element) || isInsideTurboUI3(target) || isInsideNavigationChrome(target) || target.closest(REASONING_MENU_SELECTOR) || isToolControlElement(target) || toolScope.isInside(target)) return;
+      const control = reasoningClickControl(target);
+      if (!control || isNavigationControl(control) || !isReasoningControl(control) || !chatGptComposer()?.contains(control)) return;
+      const on = explicitToggleState(control);
+      if (on === null) return;
+      chatGptToggleBefore = {
+        control,
+        key: controlKey(control),
+        label: controlLabel(control),
+        on,
+        route: `${location.origin}${location.pathname}`,
+        at: Date.now()
+      };
+    }
     function handleRestoreInteraction(event) {
+      captureChatGptToggleBefore(event);
       if (!reasoningRestoreObserver && !applyingReasoning || !event.isTrusted) return;
       if (isEngineDormant() || !state.rememberReasoning) return;
       if (isInsideTurboUI3(event.target)) return;
@@ -5945,8 +5976,8 @@ ${CODE_FENCE}
       if (isToolControlElement(target) || toolScope.isInside(target)) return;
       if (pairOptionClick(target)) return;
       if (target.closest(REASONING_MENU_SELECTOR)) return;
-      const control = target.closest(REASONING_CONTROL_SELECTOR);
-      if (!(control instanceof HTMLElement)) return;
+      const control = reasoningClickControl(target);
+      if (!control) return;
       if (isNavigationControl(control)) return;
       const startedAt = Date.now();
       const labelBefore = controlLabel(control);
@@ -5955,9 +5986,13 @@ ${CODE_FENCE}
       if (isChatGptHost()) {
         if (!chatGptComposer()?.contains(control) || !keywordMatch) return;
         if (explicitToggleState(control) !== null) {
+          const before = chatGptToggleBefore;
+          chatGptToggleBefore = null;
+          const sameControl = before && (before.control === control || (before.key ? before.key === controlKey(control) : before.label === labelBefore));
+          const initialState = sameControl && before.route === `${location.origin}${location.pathname}` && startedAt - before.at <= 2e4 ? before.on : void 0;
           stopReasoningRestore();
           reasoningMenuTrigger = null;
-          observeToggleResult(control);
+          observeToggleResult(control, initialState);
           return;
         }
         if (!hasPopupSemantics(control)) return;
@@ -13586,7 +13621,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.27";
+    const VERSION = "0.23.28";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
