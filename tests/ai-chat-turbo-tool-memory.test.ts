@@ -422,6 +422,151 @@ function makeChatGptToggle(composer: HTMLElement, on: boolean): HTMLButtonElemen
 }
 
 describe("reasoning toggle restore", () => {
+  it.each([
+    ["pointerdown", true], ["pointerdown", false],
+    ["mousedown", true], ["mousedown", false],
+    ["pointerup", true], ["pointerup", false],
+    ["mouseup", true], ["mouseup", false],
+  ] as const)("records ChatGPT state committed on %s before click capture: %s", async (type, on) => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/" });
+    const toggle = makeChatGptToggle(installChatGptComposer(), !on);
+    toggle.addEventListener(type, () => toggle.setAttribute("aria-pressed", String(on)));
+    const reasoning = createReasoning();
+    const status = el("div");
+    reasoning.attachStatusNode(status);
+    window.addEventListener("pointerdown", reasoning.handleRestoreInteraction, true);
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    try {
+      clickLikeUser(toggle);
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(readReasoningRecord(undefined, "toggle")).toMatchObject({ on });
+      expect(status.textContent).toContain(`Thinking（${on ? "开" : "关"}）`);
+    } finally {
+      window.removeEventListener("pointerdown", reasoning.handleRestoreInteraction, true);
+      window.removeEventListener("click", reasoning.handleReasoningClick, true);
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
+  it.each(["Enter", " "])("records ChatGPT state committed on activation key %s", async (key) => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/" });
+    const toggle = makeChatGptToggle(installChatGptComposer(), false);
+    toggle.addEventListener("keydown", () => toggle.setAttribute("aria-pressed", "true"));
+    const reasoning = createReasoning();
+    window.addEventListener("keydown", reasoning.handleRestoreInteraction, true);
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    try {
+      toggle.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      toggle.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readReasoningRecord(undefined, "toggle")).toMatchObject({ on: true });
+    } finally {
+      window.removeEventListener("keydown", reasoning.handleRestoreInteraction, true);
+      window.removeEventListener("click", reasoning.handleReasoningClick, true);
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
+  it("records the ChatGPT thinking button when its clicked child carries popup data-state", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/" });
+    const toggle = makeChatGptToggle(installChatGptComposer(), false);
+    const label = el("span", { "data-state": "closed" }, ["Thinking"]);
+    toggle.replaceChildren(label);
+    toggle.addEventListener("click", () => toggle.setAttribute("aria-pressed", "true"));
+    const reasoning = createReasoning();
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    try {
+      label.click();
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(readReasoningRecord(undefined, "toggle")).toMatchObject({
+        key: "chatgpt-thinking-toggle", on: true,
+      });
+    } finally {
+      window.removeEventListener("click", reasoning.handleReasoningClick, true);
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
+  it.each([true, false])("restores a recorded early ChatGPT toggle in a fresh engine on a new route: %s", async (on) => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/" });
+    const composer = installChatGptComposer();
+    const toggle = makeChatGptToggle(composer, !on);
+    const label = el("span", { "data-state": "closed" }, ["Thinking"]);
+    toggle.replaceChildren(label);
+    toggle.addEventListener("pointerdown", () => toggle.setAttribute("aria-pressed", String(on)));
+    const recorder = createReasoning();
+    window.addEventListener("pointerdown", recorder.handleRestoreInteraction, true);
+    window.addEventListener("click", recorder.handleReasoningClick, true);
+    try {
+      clickLikeUser(label);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readReasoningRecord(undefined, "toggle")).toMatchObject({ on });
+    } finally {
+      window.removeEventListener("pointerdown", recorder.handleRestoreInteraction, true);
+      window.removeEventListener("click", recorder.handleReasoningClick, true);
+      recorder.clearReasoningRestoreTimer();
+    }
+    history.pushState(null, "", "/c/next-session");
+    composer.remove();
+    const restoredToggle = makeChatGptToggle(installChatGptComposer(), !on);
+    const clicks = vi.fn(() => restoredToggle.setAttribute("aria-pressed", String(on)));
+    restoredToggle.addEventListener("click", clicks);
+    const restorer = createReasoning();
+    restorer.scheduleReasoningRestore();
+    try {
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(restoredToggle.getAttribute("aria-pressed")).toBe(String(on));
+      expect(clicks).toHaveBeenCalledTimes(1);
+      expect(readReasoningRecord(undefined, "toggle")).toMatchObject({ on });
+    } finally {
+      restorer.clearReasoningRestoreTimer();
+    }
+  });
+
+  it("does not record a ChatGPT toggle click whose state never commits", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/" });
+    const toggle = makeChatGptToggle(installChatGptComposer(), false);
+    writeReasoningRecord({ mode: "toggle", label: "Thinking", on: true, ts: 10 });
+    const reasoning = createReasoning();
+    window.addEventListener("pointerdown", reasoning.handleRestoreInteraction, true);
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    try {
+      clickLikeUser(toggle);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(readReasoningRecord(undefined, "toggle")).toMatchObject({ on: true, ts: 10 });
+    } finally {
+      window.removeEventListener("pointerdown", reasoning.handleRestoreInteraction, true);
+      window.removeEventListener("click", reasoning.handleReasoningClick, true);
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
+  it("keeps ChatGPT popup open/closed state separate from the thinking toggle", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/" });
+    const trigger = el("button", {
+      "aria-haspopup": "menu", "aria-expanded": "false", "data-state": "closed",
+    }, ["Thinking effort"]);
+    trigger.addEventListener("pointerdown", () => {
+      trigger.setAttribute("aria-expanded", "true");
+      trigger.setAttribute("data-state", "open");
+    });
+    installChatGptComposer().append(trigger);
+    writeReasoningRecord({ mode: "toggle", label: "Thinking", on: true, ts: 10 });
+    const reasoning = createReasoning();
+    window.addEventListener("pointerdown", reasoning.handleRestoreInteraction, true);
+    window.addEventListener("click", reasoning.handleReasoningClick, true);
+    try {
+      clickLikeUser(trigger);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(readReasoningRecord(undefined, "toggle")).toMatchObject({ on: true, ts: 10 });
+      expect(readReasoningRecord(undefined, "choice")).toBeNull();
+    } finally {
+      window.removeEventListener("pointerdown", reasoning.handleRestoreInteraction, true);
+      window.removeEventListener("click", reasoning.handleReasoningClick, true);
+      reasoning.clearReasoningRestoreTimer();
+    }
+  });
+
   it("records a ChatGPT toggle after the native pointer event sequence", async () => {
     jsdom.reconfigure({ url: "https://chatgpt.com/" });
     const nativeComposer = el("div", { className: "relative w-full flex-col" });
