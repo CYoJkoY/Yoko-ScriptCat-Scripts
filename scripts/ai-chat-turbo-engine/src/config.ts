@@ -142,6 +142,7 @@ export const REASONING_SELECTOR = [
 export const STORAGE_KEY_REASONING = "ai_turbo_reasoning_memory";
 export const STORAGE_KEY_TOOL_MEMORY = "ai_turbo_tool_memory";
 export const STORAGE_KEY_YUANBAO_SELECTION = "ai_turbo_yuanbao_selection";
+export const STORAGE_KEY_RESTORE_CHOICE = "ai_turbo_restore_choice";
 export const YUANBAO_MODEL_TRIGGER_SELECTOR =
   "[data-thinking-mode-switcher-trigger]";
 export const YUANBAO_MODEL_ROW_SELECTOR = "[aria-label='选择模型']";

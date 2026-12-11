@@ -18,6 +18,7 @@ import {
   writeToolRecord,
   type ToolRecord,
 } from "../storage/tool-memory";
+import { canRestoreChoice, writeRestoreChoice } from "../storage/restore-choice";
 
 const POLL_INTERVAL = 350;
 const MAX_POLLS = 80;
@@ -174,10 +175,8 @@ export function createToolMemoryUtils(deps: ToolMemoryDeps): ToolMemoryUtils {
   } = deps;
   const restoreCoordinator =
     providedCoordinator ?? createRestoreCoordinator();
-  let removePreemptionHandler = (): void => undefined;
-  removePreemptionHandler = restoreCoordinator.onPreempt(
-    "tools",
-    preemptRestoreAttempt,
+  const removeInteractionHandler = restoreCoordinator.onUserInteraction(
+    cancelRestoreForUserChoice,
   );
   let statusNode: HTMLElement | null = null;
   let pollTimer = 0;
@@ -234,6 +233,13 @@ export function createToolMemoryUtils(deps: ToolMemoryDeps): ToolMemoryUtils {
     endRestoreAttempt();
     restoreDone = false;
     closeOverflow();
+  }
+
+  function cancelRestoreForUserChoice(): void {
+    if (restoring) preemptRestoreAttempt();
+    stopPolling();
+    clearTimers(recordTimers);
+    restoreDone = true;
   }
 
   function finishRestore(token: number, status: string): void {
@@ -316,16 +322,24 @@ export function createToolMemoryUtils(deps: ToolMemoryDeps): ToolMemoryUtils {
     if (!(target instanceof Element) || isInsideTurboUI(target)) return;
     const chip = target.closest(ATOMIC_TOOL_CHIP_SELECTOR);
     if (chip instanceof HTMLElement) {
-      if (restoring || !target.closest("button")) return;
+      if ((restoring && !event.isTrusted) || !target.closest("button")) return;
+      if (event.isTrusted) {
+        writeRestoreChoice("tools");
+        restoreCoordinator.notifyUserInteraction("tools");
+      }
       const info = chipRecord(chip);
       scheduleRecordCapture(info?.applicationId || "", info?.label || "", true);
       return;
     }
-    if (restoring || !state.rememberTools) return;
+    if ((restoring && !event.isTrusted) || !state.rememberTools) return;
     const item = target.closest(ATOMIC_TOOL_ITEM_SELECTOR);
     if (!(item instanceof HTMLElement)) return;
     const applicationId = applicationIdOf(item);
     if (!applicationId) return;
+    if (event.isTrusted) {
+      writeRestoreChoice("tools");
+      restoreCoordinator.notifyUserInteraction("tools");
+    }
     scheduleRecordCapture(applicationId, toolLabel(item), false);
   }
 
@@ -433,6 +447,10 @@ export function createToolMemoryUtils(deps: ToolMemoryDeps): ToolMemoryUtils {
 
   function maybeRestore(): void {
     if (restoreDone || restoring) return;
+    if (!canRestoreChoice("tools")) {
+      restoreDone = true;
+      return;
+    }
     if (restoreCoordinator.isPending("reasoning")) return;
     if (isEngineDormant() || !state.rememberTools) {
       restoreDone = true;
@@ -532,7 +550,7 @@ export function createToolMemoryUtils(deps: ToolMemoryDeps): ToolMemoryUtils {
 
   function teardown(): void {
     clearTimer();
-    removePreemptionHandler();
+    removeInteractionHandler();
     statusNode = null;
   }
 

@@ -1121,7 +1121,7 @@ export function initializeEngine(): void {
     reasoning.attachStatusNode(null);
     toolMemory.teardown();
     setEngineActive(false);
-    reasoning.clearReasoningRestoreTimer();
+    reasoning.teardown();
     handoff.clearResumeTimer();
     hud?.teardown();
     hud = null;

@@ -20,6 +20,7 @@ import { reportRecoverableError } from "./diagnostics";
 import {
   createRestoreCoordinator,
   type RestoreCoordinator,
+  type RestoreOwner,
 } from "./restore-coordination";
 import type { ToolPopupScope } from "./tool-scope";
 import type { ElementFactory } from "../ui/code-blocks";
@@ -39,6 +40,7 @@ import {
   writeYuanbaoSelectionRecord,
   type YuanbaoSelectionRecord,
 } from "../storage/yuanbao-selection";
+import { canRestoreChoice, writeRestoreChoice } from "../storage/restore-choice";
 
 export interface ReasoningChoiceInfo {
   option: string;
@@ -67,6 +69,7 @@ export interface ReasoningUtils {
   applyReasoningMemory(): void;
   clearReasoningRestoreTimer(): void;
   scheduleReasoningRestore(): void;
+  teardown(): void;
   isRestorePending(): boolean;
   attachStatusNode(node: HTMLElement | null): void;
   attachDiagnosticsNode(node: HTMLElement | null): void;
@@ -85,6 +88,9 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     restoreCoordinator: providedCoordinator,
   } = deps;
   const restoreCoordinator = providedCoordinator ?? createRestoreCoordinator();
+  const removeInteractionHandler = restoreCoordinator.onUserInteraction(
+    cancelRestoreForUserChoice,
+  );
 
   let reasoningStatusNode: HTMLElement | null = null;
   let reasoningDiagnosticsNode: HTMLElement | null = null;
@@ -1355,7 +1361,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     }
   }
 
-  function pairOptionClick(target: Element): boolean {
+  function pairOptionClick(target: Element, trusted: boolean): boolean {
     if (isToolControlElement(target) || toolScope.isInside(target)) return false;
     if (isInsideNavigationChrome(target)) return false;
     const row = choiceRowForTarget(target);
@@ -1391,6 +1397,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       hint,
       ts,
     };
+    if (trusted) recordReasoningInteraction();
     clearReasoningRestoreTimer();
     if (chatGpt) {
       recordChatGptChoice(trigger, row, record);
@@ -1472,13 +1479,32 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     };
   }
 
+  function recordReasoningInteraction(): void {
+    if (isYuanbaoHost()) writeRestoreChoice("reasoning");
+    restoreCoordinator.notifyUserInteraction("reasoning");
+  }
+
   function handleRestoreInteraction(event: Event): void {
     captureChatGptToggleBefore(event);
-    if ((!reasoningRestoreObserver && !applyingReasoning) || !event.isTrusted) return;
+    if (!event.isTrusted) return;
     if (isEngineDormant() || !state.rememberReasoning) return;
     if (isInsideTurboUI(event.target)) return;
+    if (event.target instanceof Element &&
+      (isToolControlElement(event.target) || toolScope.isInside(event.target))) return;
     const root = restoringChatGptRoot;
     const target = event.target;
+    const reasoningControl = target instanceof Element
+      ? reasoningClickControl(target)
+      : null;
+    if (
+      (reasoningControl && isReasoningControl(reasoningControl)) ||
+      (target instanceof Element &&
+        (target.closest(YUANBAO_MODEL_TRIGGER_SELECTOR) ||
+          target.closest(REASONING_MENU_SELECTOR)))
+    ) {
+      restoreCoordinator.notifyUserInteraction("reasoning");
+    }
+    if (!reasoningRestoreObserver && !applyingReasoning) return;
     const menu = root && ownedChatGptMenu(root);
     const submenu = restoringChatGptTrigger && ownedChatGptMenu(restoringChatGptTrigger);
     const keepOpen = target instanceof Node && (root?.contains(target) || menu?.contains(target) || submenu?.contains(target));
@@ -1498,16 +1524,27 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     const target = event.target;
     if (!(target instanceof Element) || isInsideTurboUI(target)) return;
     if (applyingReasoning && !event.isTrusted) return;
-    handleRestoreInteraction(event);
     if (isInsideNavigationChrome(target)) return;
     if (isYuanbaoHost()) {
       if (isToolControlElement(target) || toolScope.isInside(target)) return;
-      if (handleYuanbaoSelectionClick(target)) return;
+      const main = yuanbaoMainMenu();
+      const modelMenu = yuanbaoModelMenu();
+      if (
+        event.isTrusted &&
+        (target.closest(YUANBAO_MODEL_TRIGGER_SELECTOR) !== null ||
+          (main !== null && main.contains(target)) ||
+          (modelMenu !== null && modelMenu.contains(target)))
+      ) {
+        restoreCoordinator.notifyUserInteraction("reasoning");
+      }
+      if (handleYuanbaoSelectionClick(target, event.isTrusted)) {
+        return;
+      }
     }
     // Yuanbao's add-tool entry is a popup trigger with no reasoning keyword;
     // its rows must never overwrite the reasoning record either.
     if (isToolControlElement(target) || toolScope.isInside(target)) return;
-    if (pairOptionClick(target)) return;
+    if (pairOptionClick(target, event.isTrusted)) return;
     // 弹层里的项不单独记：它的效果会体现在控件的文案上
     if (target.closest(REASONING_MENU_SELECTOR)) return;
     const control = reasoningClickControl(target);
@@ -1518,6 +1555,9 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     const labelBefore = controlLabel(control);
     if (!labelBefore) return;
     const keywordMatch = isReasoningControl(control);
+    if (event.isTrusted && keywordMatch) {
+      recordReasoningInteraction();
+    }
     if (isChatGptHost()) {
       if (!chatGptComposer()?.contains(control) || !keywordMatch) return;
       if (explicitToggleState(control) !== null) {
@@ -2462,7 +2502,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     markRecorded();
   }
 
-  function handleYuanbaoSelectionClick(target: Element): boolean {
+  function handleYuanbaoSelectionClick(target: Element, trusted: boolean): boolean {
     if (!isYuanbaoHost()) return false;
     const trigger = yuanbaoTrigger();
     if (!trigger) return false;
@@ -2489,6 +2529,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (modelRow) {
       const model = yuanbaoRowTitle(modelRow);
       if (!model) return true;
+      if (trusted) recordReasoningInteraction();
       mergeYuanbaoSelection({ model, mode: yuanbaoModeValue(trigger) });
       renderReasoningStatus();
       scheduleYuanbaoRecordSync("model");
@@ -2505,6 +2546,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (!modeRow) return main.contains(target);
     const mode = yuanbaoRowTitle(modeRow);
     if (!mode) return true;
+    if (trusted) recordReasoningInteraction();
     mergeYuanbaoSelection({
       model: yuanbaoModelValue(main),
       mode,
@@ -2637,6 +2679,10 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     syncConversationScope();
     if (isEngineDormant() || !state.rememberReasoning) {
       clearReasoningRestoreTimer();
+      return;
+    }
+    if (isYuanbaoHost() && !canRestoreChoice("reasoning")) {
+      finishScheduledRestore();
       return;
     }
     if (isYuanbaoHost() || readYuanbaoSelectionRecord()) {
@@ -2795,6 +2841,25 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     reasoningMenuTrigger = null;
   }
 
+  function teardown(): void {
+    clearReasoningRestoreTimer();
+    removeInteractionHandler();
+  }
+
+  function cancelRestoreForUserChoice(owner: RestoreOwner): void {
+    const trigger = owner === "tools" && applyingReasoning && isYuanbaoHost()
+      ? yuanbaoTrigger()
+      : null;
+    stopReasoningRestore();
+    if (trigger && yuanbaoPanelOpen(trigger)) {
+      try {
+        triggerSendButton(trigger);
+      } catch (error: unknown) {
+        reportRecoverableError("close Yuanbao restore panel", error);
+      }
+    }
+  }
+
   function stopReasoningRestore(): void {
     finishScheduledRestore();
     stopWatchingChatGptMenu();
@@ -2871,6 +2936,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     applyReasoningMemory,
     clearReasoningRestoreTimer,
     scheduleReasoningRestore,
+    teardown,
     isRestorePending: () => restoreCoordinator.isPending("reasoning"),
     attachStatusNode,
     attachDiagnosticsNode,

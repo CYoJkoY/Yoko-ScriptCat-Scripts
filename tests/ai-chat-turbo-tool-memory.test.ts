@@ -7,6 +7,8 @@ import {
 } from "../scripts/ai-chat-turbo-engine/src/core/tool-memory";
 import { createReasoningUtils } from "../scripts/ai-chat-turbo-engine/src/core/reasoning";
 import { createRestoreCoordinator } from "../scripts/ai-chat-turbo-engine/src/core/restore-coordination";
+import { canRestoreChoice, readRestoreChoice, writeRestoreChoice } from "../scripts/ai-chat-turbo-engine/src/storage/restore-choice";
+import { STORAGE_KEY_RESTORE_CHOICE } from "../scripts/ai-chat-turbo-engine/src/config";
 import { readToolRecord, writeToolRecord } from "../scripts/ai-chat-turbo-engine/src/storage/tool-memory";
 import {
   readReasoningRecord,
@@ -88,6 +90,11 @@ function press(node: Element): MouseEvent {
   const event = new MouseEvent("click", { bubbles: true, cancelable: true });
   node.dispatchEvent(event);
   return event;
+}
+
+function manualClick(node: HTMLElement, handler: (event: MouseEvent) => void): void {
+  handler({ target: node, isTrusted: true } as unknown as MouseEvent);
+  node.click();
 }
 
 function clickLikeUser(node: Element): void {
@@ -391,13 +398,14 @@ function installReasoningToggle(attrs: Record<string, string>): ReasoningFixture
 function createReasoning(
   state = createEngineState(),
   restoreCoordinator = createRestoreCoordinator(),
+  triggerSendButton: (control: HTMLElement) => boolean = () => true,
 ) {
   return createReasoningUtils({
     el,
     state,
     toolScope: createToolPopupScope(),
     withSelfMutation: <T>(task: () => T): T => task(),
-    triggerSendButton: () => true,
+    triggerSendButton,
     requestUpdate: () => undefined,
     markRestoredTurn: () => undefined,
     requestFullTurnSync: () => undefined,
@@ -1461,6 +1469,67 @@ function yuanbaoRow(menu: HTMLElement, text: string): HTMLElement {
 }
 
 describe("yuanbao model and mode memory", () => {
+  it("ignores malformed choices and isolates persisted choices by scope", () => {
+    window.localStorage.setItem(STORAGE_KEY_RESTORE_CHOICE, "{");
+    expect(readRestoreChoice()).toBeNull();
+    window.localStorage.setItem(STORAGE_KEY_RESTORE_CHOICE, JSON.stringify({
+      "example.test": "invalid",
+    }));
+    expect(canRestoreChoice("tools")).toBe(true);
+    writeRestoreChoice("tools");
+    jsdom.reconfigure({ url: "https://example.test/u/1/" });
+    expect(readRestoreChoice()).toBe("tools");
+    writeRestoreChoice("reasoning");
+    expect(canRestoreChoice("tools")).toBe(false);
+    jsdom.reconfigure({ url: "https://example.test/u/2/" });
+    expect(readRestoreChoice()).toBeNull();
+    jsdom.reconfigure({ url: "https://example.test/u/1/" });
+    expect(readRestoreChoice()).toBe("reasoning");
+  });
+
+  it("does not turn synthetic tool or mode clicks into the last manual choice", async () => {
+    jsdom.reconfigure({ url: "https://yuanbao.tencent.com/chat/" });
+    const fixture = installYuanbaoSelector();
+    const toolbar = installToolToolbar();
+    const coordinator = createRestoreCoordinator();
+    const reasoning = createReasoning(createEngineState(), coordinator);
+    const tools = createToolMemory(coordinator);
+    tools.handleToolClick(press(toolbar.painting));
+    reasoning.handleReasoningClick(press(fixture.trigger));
+    reasoning.handleReasoningClick(press(yuanbaoRow(fixture.mainMenu()!, "深度思考")));
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(readRestoreChoice()).toBeNull();
+    reasoning.teardown();
+    tools.teardown();
+  });
+
+  it("keeps manual tool removal across reinitialization without reviving old reasoning", async () => {
+    jsdom.reconfigure({ url: "https://yuanbao.tencent.com/chat/" });
+    const toolbar = installToolToolbar();
+    writeYuanbaoSelectionRecord({ mode: "深度思考", ts: Date.now() });
+    const tools = createToolMemory();
+    manualClick(toolbar.painting, tools.handleToolClick);
+    await vi.advanceTimersByTimeAsync(1500);
+    manualClick(toolbar.chipHost.querySelector<HTMLButtonElement>("button")!, tools.handleToolClick);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(readToolRecord()).toBeNull();
+    tools.teardown();
+    document.body.replaceChildren();
+    const fixture = installYuanbaoSelector();
+    installToolToolbar();
+    const coordinator = createRestoreCoordinator();
+    const reasoning = createReasoning(createEngineState(), coordinator);
+    const reloadedTools = createToolMemory(coordinator);
+    reasoning.scheduleReasoningRestore();
+    reloadedTools.scheduleRestore();
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(selectedTool).toBeNull();
+    expect(fixture.clicks).toEqual([]);
+    expect(readRestoreChoice()).toBe("tools");
+    reasoning.teardown();
+    reloadedTools.teardown();
+  });
+
   it("leaves reasoning controls outside the model picker on the generic path", async () => {
     const fixture = installYuanbaoSelector();
     const reasoning = createReasoning();
@@ -1668,7 +1737,8 @@ describe("yuanbao model and mode memory", () => {
     toolMemory.teardown();
   });
 
-  it("preempts an open tool menu when Yuanbao reasoning restoration arrives", async () => {
+  it("keeps the latest manual reasoning choice after tool restoration has started", async () => {
+    jsdom.reconfigure({ url: "https://yuanbao.tencent.com/chat/" });
     const fixture = installYuanbaoSelector();
     const toolbar = installToolToolbar();
     toolbar.painting.remove();
@@ -1693,19 +1763,88 @@ describe("yuanbao model and mode memory", () => {
     expect(coordinator.activeOwner()).toBe("tools");
     expect(toolbar.overflow.getAttribute("aria-expanded")).toBe("true");
 
-    reasoning.applyReasoningMemory();
-
-    expect(coordinator.activeOwner()).toBe("reasoning");
+    manualClick(fixture.trigger, reasoning.handleReasoningClick);
+    expect(readRestoreChoice()).toBeNull();
+    manualClick(yuanbaoRow(fixture.mainMenu()!, "快速回答"), reasoning.handleReasoningClick);
+    expect(readRestoreChoice()).toBe("reasoning");
+    expect(coordinator.activeOwner()).toBeNull();
     expect(toolbar.overflow.getAttribute("aria-expanded")).toBe("false");
     expect(toolbar.overflowMenu.isConnected).toBe(false);
     await vi.advanceTimersByTimeAsync(1500);
 
-    expect(fixture.label.textContent).toBe("深度思考");
+    expect(fixture.label.textContent).toBe("快速回答");
     expect(fixture.trigger.getAttribute("aria-expanded")).toBe("false");
     expect(toolbar.overflowPainting.isConnected).toBe(false);
     expect(coordinator.activeOwner()).toBeNull();
-    reasoning.clearReasoningRestoreTimer();
+    reasoning.teardown();
     toolMemory.teardown();
+
+    document.body.replaceChildren();
+    const reloadedFixture = installYuanbaoSelector("Hy3", "深度思考");
+    installToolToolbar();
+    const reloadedCoordinator = createRestoreCoordinator();
+    const reloadedReasoning = createReasoning(createEngineState(), reloadedCoordinator);
+    const reloadedTools = createToolMemory(reloadedCoordinator);
+    reloadedTools.scheduleRestore();
+    reloadedReasoning.scheduleReasoningRestore();
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(reloadedFixture.label.textContent).toBe("快速回答");
+    expect(selectedTool).toBeNull();
+    expect(readRestoreChoice()).toBe("reasoning");
+    reloadedReasoning.teardown();
+    reloadedTools.teardown();
+  });
+
+  it("cancels a pending reasoning restore when the user chooses a tool", async () => {
+    jsdom.reconfigure({ url: "https://yuanbao.tencent.com/chat/" });
+    const fixture = installYuanbaoSelector();
+    const toolbar = installToolToolbar();
+    writeYuanbaoSelectionRecord({
+      model: "DeepSeek",
+      mode: "深度思考",
+      ts: Date.now(),
+    });
+    const coordinator = createRestoreCoordinator();
+    const reasoning = createReasoning(
+      createEngineState(),
+      coordinator,
+      (control) => {
+        control.click();
+        return true;
+      },
+    );
+    const toolMemory = createToolMemory(coordinator);
+
+    reasoning.applyReasoningMemory();
+    expect(coordinator.activeOwner()).toBe("reasoning");
+    manualClick(toolbar.painting, toolMemory.handleToolClick);
+
+    await vi.advanceTimersByTimeAsync(1500);
+
+    expect(fixture.label.textContent).toBe("快速回答");
+    expect(selectedTool?.id).toBe("AI_PAINTING");
+    expect(readRestoreChoice()).toBe("tools");
+    expect(fixture.trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(coordinator.isPending("reasoning")).toBe(false);
+    expect(coordinator.activeOwner()).toBeNull();
+    reasoning.teardown();
+    toolMemory.teardown();
+
+    document.body.replaceChildren();
+    const reloadedFixture = installYuanbaoSelector();
+    installToolToolbar();
+    const reloadedCoordinator = createRestoreCoordinator();
+    const reloadedReasoning = createReasoning(createEngineState(), reloadedCoordinator);
+    const reloadedTools = createToolMemory(reloadedCoordinator);
+    reloadedReasoning.scheduleReasoningRestore();
+    reloadedTools.scheduleRestore();
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(selectedTool?.id).toBe("AI_PAINTING");
+    expect(reloadedFixture.label.textContent).toBe("快速回答");
+    expect(reloadedFixture.clicks).toEqual([]);
+    expect(readRestoreChoice()).toBe("tools");
+    reloadedReasoning.teardown();
+    reloadedTools.teardown();
   });
 
   it("stops waiting for a missing trigger and releases the restore lock", async () => {
