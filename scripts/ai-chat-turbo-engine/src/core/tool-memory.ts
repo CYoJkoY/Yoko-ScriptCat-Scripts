@@ -174,6 +174,11 @@ export function createToolMemoryUtils(deps: ToolMemoryDeps): ToolMemoryUtils {
   } = deps;
   const restoreCoordinator =
     providedCoordinator ?? createRestoreCoordinator();
+  let removePreemptionHandler = (): void => undefined;
+  removePreemptionHandler = restoreCoordinator.onPreempt(
+    "tools",
+    preemptRestoreAttempt,
+  );
   let statusNode: HTMLElement | null = null;
   let pollTimer = 0;
   let pollCount = 0;
@@ -218,6 +223,17 @@ export function createToolMemoryUtils(deps: ToolMemoryDeps): ToolMemoryUtils {
     restoring = false;
     restoreCoordinator.setPending("tools", false);
     restoreCoordinator.release("tools");
+  }
+
+  function preemptRestoreAttempt(): void {
+    if (!restoring) return;
+    restoreToken += 1;
+    window.clearTimeout(stepTimer);
+    stepTimer = 0;
+    clearTimers(verifyTimers);
+    endRestoreAttempt();
+    restoreDone = false;
+    closeOverflow();
   }
 
   function finishRestore(token: number, status: string): void {
@@ -516,6 +532,7 @@ export function createToolMemoryUtils(deps: ToolMemoryDeps): ToolMemoryUtils {
 
   function teardown(): void {
     clearTimer();
+    removePreemptionHandler();
     statusNode = null;
   }
 

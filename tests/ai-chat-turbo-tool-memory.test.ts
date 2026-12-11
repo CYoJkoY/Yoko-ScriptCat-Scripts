@@ -1668,6 +1668,46 @@ describe("yuanbao model and mode memory", () => {
     toolMemory.teardown();
   });
 
+  it("preempts an open tool menu when Yuanbao reasoning restoration arrives", async () => {
+    const fixture = installYuanbaoSelector();
+    const toolbar = installToolToolbar();
+    toolbar.painting.remove();
+    writeToolRecord({
+      key: "atomic-actions",
+      controlLabel: "工具",
+      applicationId: "AI_PAINTING",
+      label: "AI生图",
+      legacyLabels: ["AI生图"],
+      ts: Date.now(),
+    });
+    writeYuanbaoSelectionRecord({
+      model: "DeepSeek",
+      mode: "深度思考",
+      ts: Date.now(),
+    });
+    const coordinator = createRestoreCoordinator();
+    const reasoning = createReasoning(createEngineState(), coordinator);
+    const toolMemory = createToolMemory(coordinator);
+
+    toolMemory.maybeRestore();
+    expect(coordinator.activeOwner()).toBe("tools");
+    expect(toolbar.overflow.getAttribute("aria-expanded")).toBe("true");
+
+    reasoning.applyReasoningMemory();
+
+    expect(coordinator.activeOwner()).toBe("reasoning");
+    expect(toolbar.overflow.getAttribute("aria-expanded")).toBe("false");
+    expect(toolbar.overflowMenu.isConnected).toBe(false);
+    await vi.advanceTimersByTimeAsync(1500);
+
+    expect(fixture.label.textContent).toBe("深度思考");
+    expect(fixture.trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(toolbar.overflowPainting.isConnected).toBe(false);
+    expect(coordinator.activeOwner()).toBeNull();
+    reasoning.clearReasoningRestoreTimer();
+    toolMemory.teardown();
+  });
+
   it("stops waiting for a missing trigger and releases the restore lock", async () => {
     writeYuanbaoSelectionRecord({
       model: "DeepSeek",
