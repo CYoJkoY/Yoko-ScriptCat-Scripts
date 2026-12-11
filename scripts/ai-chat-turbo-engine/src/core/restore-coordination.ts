@@ -6,12 +6,13 @@ export interface RestoreCoordinator {
   tryAcquire(owner: RestoreOwner): boolean;
   release(owner: RestoreOwner): void;
   activeOwner(): RestoreOwner | null;
-  onPreempt(owner: RestoreOwner, handler: () => void): () => void;
+  onUserInteraction(handler: (owner: RestoreOwner) => void): () => void;
+  notifyUserInteraction(owner: RestoreOwner): void;
 }
 
 /**
- * Serializes popup restores. A pending reasoning restore can preempt an
- * active tool restore; same-owner acquisition remains idempotent for retries.
+ * Serializes popup restores and lets the latest explicit user choice cancel
+ * stale automatic work without imposing a fixed owner priority.
  */
 export function createRestoreCoordinator(): RestoreCoordinator {
   let active: RestoreOwner | null = null;
@@ -19,14 +20,10 @@ export function createRestoreCoordinator(): RestoreCoordinator {
     reasoning: false,
     tools: false,
   };
-  const preemptionHandlers = new Map<RestoreOwner, () => void>();
+  const userInteractionHandlers = new Set<(owner: RestoreOwner) => void>();
   return {
     setPending(owner: RestoreOwner, value: boolean): void {
       pending[owner] = value;
-      if (owner === "reasoning" && value && active === "tools") {
-        active = null;
-        preemptionHandlers.get("tools")?.();
-      }
     },
     isPending(owner: RestoreOwner): boolean {
       return pending[owner];
@@ -44,13 +41,14 @@ export function createRestoreCoordinator(): RestoreCoordinator {
     activeOwner(): RestoreOwner | null {
       return active;
     },
-    onPreempt(owner: RestoreOwner, handler: () => void): () => void {
-      preemptionHandlers.set(owner, handler);
+    onUserInteraction(handler: (owner: RestoreOwner) => void): () => void {
+      userInteractionHandlers.add(handler);
       return () => {
-        if (preemptionHandlers.get(owner) === handler) {
-          preemptionHandlers.delete(owner);
-        }
+        userInteractionHandlers.delete(handler);
       };
+    },
+    notifyUserInteraction(owner: RestoreOwner): void {
+      for (const handler of userInteractionHandlers) handler(owner);
     },
   };
 }
