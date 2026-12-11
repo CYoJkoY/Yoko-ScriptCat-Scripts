@@ -5266,9 +5266,14 @@ ${CODE_FENCE}
       reasoning: false,
       tools: false
     };
+    const preemptionHandlers = /* @__PURE__ */ new Map();
     return {
       setPending(owner, value) {
         pending[owner] = value;
+        if (owner === "reasoning" && value && active === "tools") {
+          active = null;
+          preemptionHandlers.get("tools")?.();
+        }
       },
       isPending(owner) {
         return pending[owner];
@@ -5285,6 +5290,14 @@ ${CODE_FENCE}
       },
       activeOwner() {
         return active;
+      },
+      onPreempt(owner, handler) {
+        preemptionHandlers.set(owner, handler);
+        return () => {
+          if (preemptionHandlers.get(owner) === handler) {
+            preemptionHandlers.delete(owner);
+          }
+        };
       }
     };
   }
@@ -7859,6 +7872,11 @@ ${CODE_FENCE}
       restoreCoordinator: providedCoordinator
     } = deps;
     const restoreCoordinator = providedCoordinator ?? createRestoreCoordinator();
+    let removePreemptionHandler = () => void 0;
+    removePreemptionHandler = restoreCoordinator.onPreempt(
+      "tools",
+      preemptRestoreAttempt
+    );
     let statusNode = null;
     let pollTimer = 0;
     let pollCount = 0;
@@ -7898,6 +7916,16 @@ ${CODE_FENCE}
       restoring = false;
       restoreCoordinator.setPending("tools", false);
       restoreCoordinator.release("tools");
+    }
+    function preemptRestoreAttempt() {
+      if (!restoring) return;
+      restoreToken += 1;
+      window.clearTimeout(stepTimer);
+      stepTimer = 0;
+      clearTimers(verifyTimers);
+      endRestoreAttempt();
+      restoreDone = false;
+      closeOverflow();
     }
     function finishRestore(token, status) {
       if (token !== restoreToken) return;
@@ -8164,6 +8192,7 @@ ${CODE_FENCE}
     }
     function teardown() {
       clearTimer();
+      removePreemptionHandler();
       statusNode = null;
     }
     return {
