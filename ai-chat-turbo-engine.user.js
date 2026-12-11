@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.40
+// @version      0.23.41
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -287,6 +287,7 @@
   var STORAGE_KEY_REASONING = "ai_turbo_reasoning_memory";
   var STORAGE_KEY_TOOL_MEMORY = "ai_turbo_tool_memory";
   var STORAGE_KEY_YUANBAO_SELECTION = "ai_turbo_yuanbao_selection";
+  var STORAGE_KEY_RESTORE_CHOICE = "ai_turbo_restore_choice";
   var YUANBAO_MODEL_TRIGGER_SELECTOR = "[data-thinking-mode-switcher-trigger]";
   var YUANBAO_MODEL_ROW_SELECTOR = "[aria-label='选择模型']";
   var YUANBAO_MODEL_MENU_SELECTOR = "[role='menu'][aria-label='模型列表']";
@@ -5266,14 +5267,10 @@ ${CODE_FENCE}
       reasoning: false,
       tools: false
     };
-    const preemptionHandlers = /* @__PURE__ */ new Map();
+    const userInteractionHandlers = /* @__PURE__ */ new Set();
     return {
       setPending(owner, value) {
         pending[owner] = value;
-        if (owner === "reasoning" && value && active === "tools") {
-          active = null;
-          preemptionHandlers.get("tools")?.();
-        }
       },
       isPending(owner) {
         return pending[owner];
@@ -5291,13 +5288,14 @@ ${CODE_FENCE}
       activeOwner() {
         return active;
       },
-      onPreempt(owner, handler) {
-        preemptionHandlers.set(owner, handler);
+      onUserInteraction(handler) {
+        userInteractionHandlers.add(handler);
         return () => {
-          if (preemptionHandlers.get(owner) === handler) {
-            preemptionHandlers.delete(owner);
-          }
+          userInteractionHandlers.delete(handler);
         };
+      },
+      notifyUserInteraction(owner) {
+        for (const handler of userInteractionHandlers) handler(owner);
       }
     };
   }
@@ -5362,6 +5360,44 @@ ${CODE_FENCE}
     saveYuanbaoSelectionMemory(memory);
   }
 
+  // scripts/ai-chat-turbo-engine/src/storage/restore-choice.ts
+  var choiceStore = createReportedStorage("localStorage", (failure) => {
+    reportRecoverableError(
+      failure.operation === "write" ? "save restore choice" : "load restore choice",
+      failure.error
+    );
+  });
+  function loadRestoreChoices() {
+    try {
+      const raw = choiceStore.read(STORAGE_KEY_RESTORE_CHOICE);
+      const parsed = raw === null || raw === "" ? {} : JSON.parse(raw);
+      if (!isObjectRecord(parsed)) return {};
+      const choices = {};
+      for (const [scope, choice] of Object.entries(parsed)) {
+        if (choice === "reasoning" || choice === "tools") choices[scope] = choice;
+      }
+      return choices;
+    } catch (error) {
+      reportRecoverableError("load restore choice", error);
+      return {};
+    }
+  }
+  function readRestoreChoice() {
+    const choices = loadRestoreChoices();
+    return choices[reasoningScope()] ?? choices[location.hostname] ?? null;
+  }
+  function writeRestoreChoice(choice) {
+    const choices = loadRestoreChoices();
+    const scope = reasoningScope();
+    choices[scope] = choice;
+    if (scope !== location.hostname) delete choices[location.hostname];
+    choiceStore.writeJson(STORAGE_KEY_RESTORE_CHOICE, choices);
+  }
+  function canRestoreChoice(choice) {
+    const latest = readRestoreChoice();
+    return latest === null || latest === choice;
+  }
+
   // scripts/ai-chat-turbo-engine/src/core/reasoning.ts
   function createReasoningUtils(deps) {
     const {
@@ -5376,6 +5412,9 @@ ${CODE_FENCE}
       restoreCoordinator: providedCoordinator
     } = deps;
     const restoreCoordinator = providedCoordinator ?? createRestoreCoordinator();
+    const removeInteractionHandler = restoreCoordinator.onUserInteraction(
+      cancelRestoreForUserChoice
+    );
     let reasoningStatusNode = null;
     let reasoningDiagnosticsNode = null;
     let reasoningRestoreDetail = null;
@@ -6440,7 +6479,7 @@ ${CODE_FENCE}
         toggleRecordTimers.push(window.setTimeout(capture, delay));
       }
     }
-    function pairOptionClick(target) {
+    function pairOptionClick(target, trusted) {
       if (isToolControlElement(target) || toolScope.isInside(target)) return false;
       if (isInsideNavigationChrome(target)) return false;
       const row = choiceRowForTarget(target);
@@ -6474,6 +6513,7 @@ ${CODE_FENCE}
         hint,
         ts
       };
+      if (trusted) recordReasoningInteraction();
       clearReasoningRestoreTimer();
       if (chatGpt) {
         recordChatGptChoice(trigger, row, record);
@@ -6541,13 +6581,23 @@ ${CODE_FENCE}
         at: Date.now()
       };
     }
+    function recordReasoningInteraction() {
+      if (isYuanbaoHost()) writeRestoreChoice("reasoning");
+      restoreCoordinator.notifyUserInteraction("reasoning");
+    }
     function handleRestoreInteraction(event) {
       captureChatGptToggleBefore(event);
-      if (!reasoningRestoreObserver && !applyingReasoning || !event.isTrusted) return;
+      if (!event.isTrusted) return;
       if (isEngineDormant() || !state.rememberReasoning) return;
       if (isInsideTurboUI3(event.target)) return;
+      if (event.target instanceof Element && (isToolControlElement(event.target) || toolScope.isInside(event.target))) return;
       const root = restoringChatGptRoot;
       const target = event.target;
+      const reasoningControl = target instanceof Element ? reasoningClickControl(target) : null;
+      if (reasoningControl && isReasoningControl(reasoningControl) || target instanceof Element && (target.closest(YUANBAO_MODEL_TRIGGER_SELECTOR) || target.closest(REASONING_MENU_SELECTOR))) {
+        restoreCoordinator.notifyUserInteraction("reasoning");
+      }
+      if (!reasoningRestoreObserver && !applyingReasoning) return;
       const menu = root && ownedChatGptMenu(root);
       const submenu = restoringChatGptTrigger && ownedChatGptMenu(restoringChatGptTrigger);
       const keepOpen = target instanceof Node && (root?.contains(target) || menu?.contains(target) || submenu?.contains(target));
@@ -6566,14 +6616,20 @@ ${CODE_FENCE}
       const target = event.target;
       if (!(target instanceof Element) || isInsideTurboUI3(target)) return;
       if (applyingReasoning && !event.isTrusted) return;
-      handleRestoreInteraction(event);
       if (isInsideNavigationChrome(target)) return;
       if (isYuanbaoHost()) {
         if (isToolControlElement(target) || toolScope.isInside(target)) return;
-        if (handleYuanbaoSelectionClick(target)) return;
+        const main = yuanbaoMainMenu();
+        const modelMenu = yuanbaoModelMenu();
+        if (event.isTrusted && (target.closest(YUANBAO_MODEL_TRIGGER_SELECTOR) !== null || main !== null && main.contains(target) || modelMenu !== null && modelMenu.contains(target))) {
+          restoreCoordinator.notifyUserInteraction("reasoning");
+        }
+        if (handleYuanbaoSelectionClick(target, event.isTrusted)) {
+          return;
+        }
       }
       if (isToolControlElement(target) || toolScope.isInside(target)) return;
-      if (pairOptionClick(target)) return;
+      if (pairOptionClick(target, event.isTrusted)) return;
       if (target.closest(REASONING_MENU_SELECTOR)) return;
       const control = reasoningClickControl(target);
       if (!control) return;
@@ -6582,6 +6638,9 @@ ${CODE_FENCE}
       const labelBefore = controlLabel(control);
       if (!labelBefore) return;
       const keywordMatch = isReasoningControl(control);
+      if (event.isTrusted && keywordMatch) {
+        recordReasoningInteraction();
+      }
       if (isChatGptHost()) {
         if (!chatGptComposer()?.contains(control) || !keywordMatch) return;
         if (explicitToggleState(control) !== null) {
@@ -7311,7 +7370,7 @@ ${CODE_FENCE}
       writeYuanbaoSelectionRecord(next);
       markRecorded();
     }
-    function handleYuanbaoSelectionClick(target) {
+    function handleYuanbaoSelectionClick(target, trusted) {
       if (!isYuanbaoHost()) return false;
       const trigger = yuanbaoTrigger();
       if (!trigger) return false;
@@ -7328,6 +7387,7 @@ ${CODE_FENCE}
       if (modelRow) {
         const model = yuanbaoRowTitle(modelRow);
         if (!model) return true;
+        if (trusted) recordReasoningInteraction();
         mergeYuanbaoSelection({ model, mode: yuanbaoModeValue(trigger) });
         renderReasoningStatus();
         scheduleYuanbaoRecordSync("model");
@@ -7340,6 +7400,7 @@ ${CODE_FENCE}
       if (!modeRow) return main.contains(target);
       const mode = yuanbaoRowTitle(modeRow);
       if (!mode) return true;
+      if (trusted) recordReasoningInteraction();
       mergeYuanbaoSelection({
         model: yuanbaoModelValue(main),
         mode
@@ -7460,6 +7521,10 @@ ${CODE_FENCE}
       syncConversationScope();
       if (isEngineDormant() || !state.rememberReasoning) {
         clearReasoningRestoreTimer();
+        return;
+      }
+      if (isYuanbaoHost() && !canRestoreChoice("reasoning")) {
+        finishScheduledRestore();
         return;
       }
       if (isYuanbaoHost() || readYuanbaoSelectionRecord()) {
@@ -7612,6 +7677,21 @@ ${CODE_FENCE}
       cancelChatGptChoiceRecord?.();
       reasoningMenuTrigger = null;
     }
+    function teardown() {
+      clearReasoningRestoreTimer();
+      removeInteractionHandler();
+    }
+    function cancelRestoreForUserChoice(owner) {
+      const trigger = owner === "tools" && applyingReasoning && isYuanbaoHost() ? yuanbaoTrigger() : null;
+      stopReasoningRestore();
+      if (trigger && yuanbaoPanelOpen(trigger)) {
+        try {
+          triggerSendButton(trigger);
+        } catch (error) {
+          reportRecoverableError("close Yuanbao restore panel", error);
+        }
+      }
+    }
     function stopReasoningRestore() {
       finishScheduledRestore();
       stopWatchingChatGptMenu();
@@ -7676,6 +7756,7 @@ ${CODE_FENCE}
       applyReasoningMemory,
       clearReasoningRestoreTimer,
       scheduleReasoningRestore,
+      teardown,
       isRestorePending: () => restoreCoordinator.isPending("reasoning"),
       attachStatusNode,
       attachDiagnosticsNode
@@ -7872,10 +7953,8 @@ ${CODE_FENCE}
       restoreCoordinator: providedCoordinator
     } = deps;
     const restoreCoordinator = providedCoordinator ?? createRestoreCoordinator();
-    let removePreemptionHandler = () => void 0;
-    removePreemptionHandler = restoreCoordinator.onPreempt(
-      "tools",
-      preemptRestoreAttempt
+    const removeInteractionHandler = restoreCoordinator.onUserInteraction(
+      cancelRestoreForUserChoice
     );
     let statusNode = null;
     let pollTimer = 0;
@@ -7926,6 +8005,12 @@ ${CODE_FENCE}
       endRestoreAttempt();
       restoreDone = false;
       closeOverflow();
+    }
+    function cancelRestoreForUserChoice() {
+      if (restoring) preemptRestoreAttempt();
+      stopPolling();
+      clearTimers(recordTimers);
+      restoreDone = true;
     }
     function finishRestore(token, status) {
       if (token !== restoreToken) return;
@@ -7992,16 +8077,24 @@ ${CODE_FENCE}
       if (!(target instanceof Element) || isInsideTurboUI(target)) return;
       const chip = target.closest(ATOMIC_TOOL_CHIP_SELECTOR);
       if (chip instanceof HTMLElement) {
-        if (restoring || !target.closest("button")) return;
+        if (restoring && !event.isTrusted || !target.closest("button")) return;
+        if (event.isTrusted) {
+          writeRestoreChoice("tools");
+          restoreCoordinator.notifyUserInteraction("tools");
+        }
         const info = chipRecord(chip);
         scheduleRecordCapture(info?.applicationId || "", info?.label || "", true);
         return;
       }
-      if (restoring || !state.rememberTools) return;
+      if (restoring && !event.isTrusted || !state.rememberTools) return;
       const item = target.closest(ATOMIC_TOOL_ITEM_SELECTOR);
       if (!(item instanceof HTMLElement)) return;
       const applicationId = applicationIdOf(item);
       if (!applicationId) return;
+      if (event.isTrusted) {
+        writeRestoreChoice("tools");
+        restoreCoordinator.notifyUserInteraction("tools");
+      }
       scheduleRecordCapture(applicationId, toolLabel(item), false);
     }
     function verifyRestored(token, saved, attemptsLeft) {
@@ -8102,6 +8195,10 @@ ${CODE_FENCE}
     }
     function maybeRestore() {
       if (restoreDone || restoring) return;
+      if (!canRestoreChoice("tools")) {
+        restoreDone = true;
+        return;
+      }
       if (restoreCoordinator.isPending("reasoning")) return;
       if (isEngineDormant() || !state.rememberTools) {
         restoreDone = true;
@@ -8192,7 +8289,7 @@ ${CODE_FENCE}
     }
     function teardown() {
       clearTimer();
-      removePreemptionHandler();
+      removeInteractionHandler();
       statusNode = null;
     }
     return {
@@ -14612,7 +14709,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.40";
+    const VERSION = "0.23.41";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
@@ -15384,7 +15481,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
       reasoning.attachStatusNode(null);
       toolMemory.teardown();
       setEngineActive(false);
-      reasoning.clearReasoningRestoreTimer();
+      reasoning.teardown();
       handoff.clearResumeTimer();
       hud?.teardown();
       hud = null;
