@@ -6,12 +6,12 @@ export interface RestoreCoordinator {
   tryAcquire(owner: RestoreOwner): boolean;
   release(owner: RestoreOwner): void;
   activeOwner(): RestoreOwner | null;
+  onPreempt(owner: RestoreOwner, handler: () => void): () => void;
 }
 
 /**
- * Gives reasoning restores priority over tool restores and keeps their
- * popup interactions from overlapping. The lock is idempotent for its owner
- * so a retry can continue without releasing and racing another restore.
+ * Serializes popup restores. A pending reasoning restore can preempt an
+ * active tool restore; same-owner acquisition remains idempotent for retries.
  */
 export function createRestoreCoordinator(): RestoreCoordinator {
   let active: RestoreOwner | null = null;
@@ -19,9 +19,14 @@ export function createRestoreCoordinator(): RestoreCoordinator {
     reasoning: false,
     tools: false,
   };
+  const preemptionHandlers = new Map<RestoreOwner, () => void>();
   return {
     setPending(owner: RestoreOwner, value: boolean): void {
       pending[owner] = value;
+      if (owner === "reasoning" && value && active === "tools") {
+        active = null;
+        preemptionHandlers.get("tools")?.();
+      }
     },
     isPending(owner: RestoreOwner): boolean {
       return pending[owner];
@@ -38,6 +43,14 @@ export function createRestoreCoordinator(): RestoreCoordinator {
     },
     activeOwner(): RestoreOwner | null {
       return active;
+    },
+    onPreempt(owner: RestoreOwner, handler: () => void): () => void {
+      preemptionHandlers.set(owner, handler);
+      return () => {
+        if (preemptionHandlers.get(owner) === handler) {
+          preemptionHandlers.delete(owner);
+        }
+      };
     },
   };
 }
