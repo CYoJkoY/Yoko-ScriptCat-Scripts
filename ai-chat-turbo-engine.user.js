@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.41
+// @version      0.23.42
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -9564,6 +9564,10 @@ ${CODE_FENCE}
     let handoffStatusNode = null;
     let handoffResumeTimer = null;
     let rejectedHandoffWrite = null;
+    let pendingHandoff = null;
+    let handoffCheckTimer = null;
+    let handoffTimeout = null;
+    let composerObserver = null;
     const handoffStore = createReportedStorage("sessionStorage", (failure) => {
       if (failure.operation === "remove") {
         reportRecoverableError("clear pending handoff", failure.error);
@@ -9742,6 +9746,22 @@ ${contentText}`);
       const text = String(candidate).trim().replace(/^```(?:yaml|yml|txt|text|markdown|md|plain)?\s*/i, "").replace(/\s*```\s*$/, "").trim();
       return isPlainHandoffShape(text) ? text : null;
     }
+    function normalizeCompletedPlainHandoff(candidate) {
+      const text = String(candidate || "").trim().replace(/^```(?:yaml|yml|txt|text|markdown|md|plain)?\s*/i, "").replace(/\s*```\s*$/, "").trim();
+      if (isPlainHandoffShape(text)) return text;
+      if (!text.startsWith(PLAIN_HANDOFF_START) || text.includes(PLAIN_HANDOFF_END)) {
+        return null;
+      }
+      const sectionsWithoutEnd = PLAIN_HANDOFF_SECTIONS.slice(0, -1);
+      const hitCount = sectionsWithoutEnd.filter(
+        (section) => text.includes(section)
+      ).length;
+      if (hitCount < sectionsWithoutEnd.length - PLAIN_HANDOFF_TOLERANCE) {
+        return null;
+      }
+      return `${text}
+${PLAIN_HANDOFF_END}`;
+    }
     function normalizeHandoffYaml(candidate) {
       if (!candidate) return null;
       const yaml = String(candidate).trim().replace(/^```(?:yaml|yml)?\s*/i, "").replace(/\s*```\s*$/, "").trim();
@@ -9758,30 +9778,36 @@ ${contentText}`);
         }
       }
       if (!latestAssistantTurn) return null;
+      return extractHandoffText(
+        latestAssistantTurn,
+        extractTurnText(latestAssistantTurn)
+      );
+    }
+    function extractHandoffText(latestAssistantTurn, fullText, allowCompletedPlainHandoff = false) {
+      const normalizePlain = allowCompletedPlainHandoff ? normalizeCompletedPlainHandoff : normalizePlainHandoff;
       const codeElements = Array.from(
         latestAssistantTurn.querySelectorAll("pre code, pre, code, code-block")
       );
       for (const codeElement of codeElements) {
         if (isReasoningElement(codeElement)) continue;
         const codeText = codeElement.textContent || "";
-        const plain2 = normalizePlainHandoff(codeText);
+        const plain2 = normalizePlain(codeText);
         if (plain2) return { kind: "plain", text: plain2 };
         const yaml2 = normalizeHandoffYaml(codeText);
         if (yaml2) return { kind: "yaml", text: yaml2 };
       }
-      const fullText = extractTurnText(latestAssistantTurn);
       const fencedMatches = Array.from(
         fullText.matchAll(
           /```(?:yaml|yml|txt|text|markdown|md)?\s*([\s\S]*?)\s*```/gi
         )
       );
       for (const match of fencedMatches) {
-        const plain2 = normalizePlainHandoff(match[1]);
+        const plain2 = normalizePlain(match[1]);
         if (plain2) return { kind: "plain", text: plain2 };
         const yaml2 = normalizeHandoffYaml(match[1]);
         if (yaml2) return { kind: "yaml", text: yaml2 };
       }
-      const plain = normalizePlainHandoff(fullText);
+      const plain = normalizePlain(fullText);
       if (plain) return { kind: "plain", text: plain };
       const yaml = normalizeHandoffYaml(fullText);
       if (yaml) return { kind: "yaml", text: yaml };
@@ -9892,7 +9918,7 @@ ${contentText}`);
     }
     function startOneClickHandoff() {
       if (isEngineDormant()) return;
-      if (isSubmitting()) return;
+      if (isSubmitting() || pendingHandoff) return;
       const existing = extractLatestHandoffText();
       if (existing) {
         proceedOneClickHandoff(existing);
@@ -9918,11 +9944,34 @@ ${contentText}`);
       }
       composer.insertTextAtomic(input, prompt);
       setHandoffStatus("已填入交接指令，正在发送……");
-      const baselineTurns = getTurns().length;
+      const baselineTurnList = getTurns();
+      let baselineAssistantTurn = null;
+      let baselineAssistantText = "";
+      for (let index = baselineTurnList.length - 1; index >= 0; index--) {
+        if (getTurnRole(baselineTurnList[index]) !== "assistant") continue;
+        baselineAssistantTurn = baselineTurnList[index];
+        baselineAssistantText = extractTurnText(baselineAssistantTurn);
+        break;
+      }
+      const pending = {
+        prompt,
+        sourceUrl: window.location.href,
+        baselineTurn: baselineAssistantTurn,
+        baselineText: baselineAssistantText,
+        latestTurn: baselineAssistantTurn,
+        latestText: baselineAssistantText,
+        sent: false,
+        sawStopControl: false,
+        generationCompleted: false
+      };
+      pendingHandoff = pending;
+      observeHandoffComposer(input, pending);
       setSubmitting(true);
       sendIntercept.sendWithRetry(input, (sent) => {
         setSubmitting(false);
+        if (pendingHandoff !== pending) return;
         if (!sent) {
+          clearHandoffWait();
           copyHandoffFallback(
             prompt,
             "发送未确认，生成指令已复制到剪贴板。",
@@ -9930,45 +9979,135 @@ ${contentText}`);
           );
           return;
         }
+        pending.sent = true;
         setHandoffStatus("已发送交接指令；等待 AI 生成交接包……");
-        waitForHandoffPackage(baselineTurns, prompt);
-      });
-    }
-    function waitForHandoffPackage(baselineTurns, prompt) {
-      const startedAt = Date.now();
-      const TIMEOUT_MS = 18e4;
-      const timer = window.setInterval(() => {
-        if (isEngineDormant()) {
-          window.clearInterval(timer);
-          return;
-        }
-        if (getTurns().length <= baselineTurns) {
-          if (Date.now() - startedAt > TIMEOUT_MS) {
-            window.clearInterval(timer);
-            copyHandoffFallback(
-              prompt,
-              "等待交接包超时，生成指令已复制到剪贴板。",
-              "等待 AI 生成交接包超时。生成指令已复制，可手动重新执行。"
-            );
-          }
-          return;
-        }
-        const result = extractLatestHandoffText();
-        if (result) {
-          window.clearInterval(timer);
-          setHandoffStatus("已检测到交接包，正在准备新对话……");
-          proceedOneClickHandoff(result);
-          return;
-        }
-        if (Date.now() - startedAt > TIMEOUT_MS) {
-          window.clearInterval(timer);
+        handoffTimeout = window.setTimeout(() => {
+          clearHandoffWait();
+          if (isEngineDormant()) return;
           copyHandoffFallback(
             prompt,
             "等待交接包超时，生成指令已复制到剪贴板。",
             "等待 AI 生成交接包超时。生成指令已复制，可手动重新执行。"
           );
+        }, 18e4);
+        deps.flushTextIndex?.();
+        scheduleHandoffCheck();
+      });
+    }
+    function notifyConversationChanged(records) {
+      const pending = pendingHandoff;
+      if (!pending) return;
+      if (window.location.href !== pending.sourceUrl) {
+        clearHandoffWait();
+        return;
+      }
+      let latest;
+      for (let index = records.length - 1; index >= 0; index--) {
+        if (getTurnRole(records[index].element) !== "assistant") continue;
+        latest = records[index];
+        break;
+      }
+      const latestTurn = latest?.element ?? null;
+      const latestText = latest?.text ?? "";
+      if (pending.latestTurn === latestTurn && pending.latestText === latestText) {
+        return;
+      }
+      pending.latestTurn = latestTurn;
+      pending.latestText = latestText;
+      scheduleHandoffCheck();
+    }
+    function observeHandoffComposer(input, pending) {
+      const sendControl = composer.findSendControl(input, { allowDisabled: true });
+      let root = composer.getInputContainer(input);
+      if (sendControl) {
+        let ancestor = input.parentElement;
+        for (let depth = 0; ancestor && depth < 10; depth++) {
+          if (ancestor === document.body || ancestor === document.documentElement) break;
+          if (ancestor.contains(sendControl)) {
+            root = ancestor;
+            break;
+          }
+          ancestor = ancestor.parentElement;
         }
-      }, 600);
+      }
+      if (!root || root === document.body || root === document.documentElement) return;
+      const composerRoot = root;
+      const observeGeneration = () => {
+        if (pendingHandoff !== pending) return;
+        const hasStopControl = Array.from(
+          composerRoot.querySelectorAll(
+            "button, [role='button'], input[type='submit']"
+          )
+        ).some(
+          (control) => composer.isStopControl(control) && control.getClientRects().length > 0 && window.getComputedStyle(control).visibility !== "hidden"
+        );
+        if (hasStopControl) {
+          pending.sawStopControl = true;
+          pending.generationCompleted = false;
+        } else if (pending.sawStopControl && !pending.generationCompleted && composerRoot.isConnected && input.isConnected && composer.findSendControl(input, { allowDisabled: true })) {
+          pending.generationCompleted = true;
+          deps.flushTextIndex?.();
+          scheduleHandoffCheck();
+        }
+      };
+      composerObserver = new MutationObserver(observeGeneration);
+      composerObserver.observe(composerRoot, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: [
+          "aria-label",
+          "title",
+          "data-testid",
+          "data-tooltip",
+          "class",
+          "style",
+          "hidden",
+          "disabled",
+          "aria-disabled"
+        ]
+      });
+      observeGeneration();
+    }
+    function scheduleHandoffCheck() {
+      if (!pendingHandoff?.sent || handoffCheckTimer !== null) return;
+      handoffCheckTimer = window.setTimeout(checkPendingHandoff, 150);
+    }
+    function checkPendingHandoff() {
+      handoffCheckTimer = null;
+      const pending = pendingHandoff;
+      if (!pending) return;
+      if (isEngineDormant() || window.location.href !== pending.sourceUrl) {
+        clearHandoffWait();
+        return;
+      }
+      const turn = pending.latestTurn;
+      const text = pending.latestText;
+      if (!turn || !turn.isConnected || !text) return;
+      if (turn === pending.baselineTurn && text === pending.baselineText) return;
+      if (!pending.generationCompleted && !text.includes(PLAIN_HANDOFF_END)) return;
+      const result = extractHandoffText(turn, text, pending.generationCompleted);
+      if (!result && !pending.generationCompleted) return;
+      clearHandoffWait();
+      if (result) {
+        setHandoffStatus("已检测到交接包，正在准备新对话……");
+        proceedOneClickHandoff(result);
+      } else {
+        copyHandoffFallback(
+          pending.prompt,
+          "AI 已停止生成，但交接包格式不完整，生成指令已复制。",
+          "AI 已停止生成，但交接包格式无法识别。生成指令已复制，请调整格式后重试。"
+        );
+      }
+    }
+    function clearHandoffWait() {
+      pendingHandoff = null;
+      composerObserver?.disconnect();
+      composerObserver = null;
+      if (handoffCheckTimer !== null) window.clearTimeout(handoffCheckTimer);
+      if (handoffTimeout !== null) window.clearTimeout(handoffTimeout);
+      handoffCheckTimer = null;
+      handoffTimeout = null;
     }
     function proceedOneClickHandoff(result) {
       if (isEngineDormant()) return;
@@ -10036,6 +10175,7 @@ ${contentText}`);
       resumePendingHandoffPrompt();
     }
     function clearResumeTimer() {
+      clearHandoffWait();
       if (handoffResumeTimer !== null) {
         window.clearInterval(handoffResumeTimer);
       }
@@ -10048,7 +10188,8 @@ ${contentText}`);
       startOneClickHandoff,
       resumePendingHandoffPrompt,
       prepareNewConversationFromYaml,
-      clearResumeTimer
+      clearResumeTimer,
+      notifyConversationChanged
     };
   }
 
@@ -14709,7 +14850,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.41";
+    const VERSION = "0.23.42";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
@@ -14950,7 +15091,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
       setSubmitting: (value) => {
         isSubmitting = value;
       },
-      flushTextIndex
+      flushTextIndex: () => flushTextIndex({ force: true })
     });
     let hud = null;
     hud = createHudUtils({
@@ -15252,6 +15393,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
         return;
       }
       recordIndexedTokens();
+      handoff.notifyConversationChanged(turnTextIndex.getRecords());
       hud?.updateHudDashboard();
     }
     function requestTextIndexSoon() {
@@ -15282,13 +15424,17 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
       if (options.force === true) {
         const remaining2 = turnTextIndex.flush();
         recordIndexedTokens();
+        handoff.notifyConversationChanged(turnTextIndex.getRecords());
         hud?.updateHudDashboard();
         return remaining2;
       }
       const remaining = turnTextIndex.flush({
         budgetMs: TEXT_INDEX_FRAME_BUDGET
       });
-      if (remaining === 0) recordIndexedTokens();
+      if (remaining === 0) {
+        recordIndexedTokens();
+        handoff.notifyConversationChanged(turnTextIndex.getRecords());
+      }
       if (remaining > 0 && textIndexTimer === null && textIndexFrame === null) {
         textIndexFrame = window.requestAnimationFrame(() => {
           textIndexFrame = null;
@@ -15378,6 +15524,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
     }
     function applyRouteNavigation() {
       if (!navigationTracker.observe(window.location)) return false;
+      handoff.notifyConversationChanged([]);
       resetTurnIndexForNavigation();
       codeBlocks.requestCodeScan();
       requestUpdate();
