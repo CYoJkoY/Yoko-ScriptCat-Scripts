@@ -14,7 +14,7 @@ import type { SendInterceptUtils } from "./send";
 import { isObjectRecord } from "../storage/reasoning-memory";
 import { createReportedStorage } from "../storage/reported";
 import { isReasoningElement } from "./text";
-import type { createTurnUtils } from "./turns";
+import type { createTurnUtils, TurnRecord } from "./turns";
 
 export interface HandoffPackage {
   kind: "plain" | "yaml";
@@ -42,6 +42,19 @@ export interface HandoffUtils {
   resumePendingHandoffPrompt(): void;
   prepareNewConversationFromYaml(): void;
   clearResumeTimer(): void;
+  notifyConversationChanged(records: readonly TurnRecord[]): void;
+}
+
+interface PendingHandoff {
+  prompt: string;
+  sourceUrl: string;
+  baselineTurn: Element | null;
+  baselineText: string;
+  latestTurn: Element | null;
+  latestText: string;
+  sent: boolean;
+  sawStopControl: boolean;
+  generationCompleted: boolean;
 }
 
 export function createHandoffUtils(deps: HandoffDeps): HandoffUtils {
@@ -57,6 +70,10 @@ export function createHandoffUtils(deps: HandoffDeps): HandoffUtils {
   let handoffStatusNode: HTMLElement | null = null;
   let handoffResumeTimer: number | null = null;
   let rejectedHandoffWrite: unknown = null;
+  let pendingHandoff: PendingHandoff | null = null;
+  let handoffCheckTimer: number | null = null;
+  let handoffTimeout: number | null = null;
+  let composerObserver: MutationObserver | null = null;
 
   /**
    * Pending handoff payloads keep the released diagnostics for reads, while a
@@ -268,6 +285,26 @@ export function createHandoffUtils(deps: HandoffDeps): HandoffUtils {
     return isPlainHandoffShape(text) ? text : null;
   }
 
+  function normalizeCompletedPlainHandoff(candidate: unknown): string | null {
+    const text = String(candidate || "")
+      .trim()
+      .replace(/^```(?:yaml|yml|txt|text|markdown|md|plain)?\s*/i, "")
+      .replace(/\s*```\s*$/, "")
+      .trim();
+    if (isPlainHandoffShape(text)) return text;
+    if (!text.startsWith(PLAIN_HANDOFF_START) || text.includes(PLAIN_HANDOFF_END)) {
+      return null;
+    }
+    const sectionsWithoutEnd = PLAIN_HANDOFF_SECTIONS.slice(0, -1);
+    const hitCount = sectionsWithoutEnd.filter((section) =>
+      text.includes(section),
+    ).length;
+    if (hitCount < sectionsWithoutEnd.length - PLAIN_HANDOFF_TOLERANCE) {
+      return null;
+    }
+    return `${text}\n${PLAIN_HANDOFF_END}`;
+  }
+
   function normalizeHandoffYaml(candidate: unknown): string | null {
     if (!candidate) return null;
     const yaml = String(candidate)
@@ -291,6 +328,21 @@ export function createHandoffUtils(deps: HandoffDeps): HandoffUtils {
     }
     if (!latestAssistantTurn) return null;
 
+    return extractHandoffText(
+      latestAssistantTurn,
+      extractTurnText(latestAssistantTurn),
+    );
+  }
+
+  function extractHandoffText(
+    latestAssistantTurn: Element,
+    fullText: string,
+    allowCompletedPlainHandoff = false,
+  ): HandoffPackage | null {
+    const normalizePlain = allowCompletedPlainHandoff
+      ? normalizeCompletedPlainHandoff
+      : normalizePlainHandoff;
+
     // 1) 优先检查代码块（有些平台仍会自动包裹，即使要求不用）
     const codeElements = Array.from(
       latestAssistantTurn.querySelectorAll("pre code, pre, code, code-block"),
@@ -298,29 +350,27 @@ export function createHandoffUtils(deps: HandoffDeps): HandoffUtils {
     for (const codeElement of codeElements) {
       if (isReasoningElement(codeElement)) continue;
       const codeText = codeElement.textContent || "";
-      const plain = normalizePlainHandoff(codeText);
+      const plain = normalizePlain(codeText);
       if (plain) return { kind: "plain", text: plain };
       const yaml = normalizeHandoffYaml(codeText);
       if (yaml) return { kind: "yaml", text: yaml };
     }
 
     // 2) 完整消息文本（先按 fenced 代码块切，再做整体兜底）
-    const fullText = extractTurnText(latestAssistantTurn);
-
     const fencedMatches = Array.from(
       fullText.matchAll(
         /```(?:yaml|yml|txt|text|markdown|md)?\s*([\s\S]*?)\s*```/gi,
       ),
     );
     for (const match of fencedMatches) {
-      const plain = normalizePlainHandoff(match[1]);
+      const plain = normalizePlain(match[1]);
       if (plain) return { kind: "plain", text: plain };
       const yaml = normalizeHandoffYaml(match[1]);
       if (yaml) return { kind: "yaml", text: yaml };
     }
 
     // 3) 整体文本兜底（处理 AI 直接把标记铺在消息里、没有任何代码块的情况）
-    const plain = normalizePlainHandoff(fullText);
+    const plain = normalizePlain(fullText);
     if (plain) return { kind: "plain", text: plain };
     const yaml = normalizeHandoffYaml(fullText);
     if (yaml) return { kind: "yaml", text: yaml };
@@ -462,7 +512,7 @@ export function createHandoffUtils(deps: HandoffDeps): HandoffUtils {
 
   function startOneClickHandoff(): void {
     if (isEngineDormant()) return;
-    if (isSubmitting()) return;
+    if (isSubmitting() || pendingHandoff) return;
 
     // 已有现成交接包：直接进入恢复流程
     const existing = extractLatestHandoffText();
@@ -494,13 +544,36 @@ export function createHandoffUtils(deps: HandoffDeps): HandoffUtils {
 
     composer.insertTextAtomic(input, prompt);
     setHandoffStatus("已填入交接指令，正在发送……");
-    const baselineTurns = getTurns().length;
+    const baselineTurnList = getTurns();
+    let baselineAssistantTurn: Element | null = null;
+    let baselineAssistantText = "";
+    for (let index = baselineTurnList.length - 1; index >= 0; index--) {
+      if (getTurnRole(baselineTurnList[index]) !== "assistant") continue;
+      baselineAssistantTurn = baselineTurnList[index];
+      baselineAssistantText = extractTurnText(baselineAssistantTurn);
+      break;
+    }
+    const pending: PendingHandoff = {
+      prompt,
+      sourceUrl: window.location.href,
+      baselineTurn: baselineAssistantTurn,
+      baselineText: baselineAssistantText,
+      latestTurn: baselineAssistantTurn,
+      latestText: baselineAssistantText,
+      sent: false,
+      sawStopControl: false,
+      generationCompleted: false,
+    };
+    pendingHandoff = pending;
+    observeHandoffComposer(input, pending);
     setSubmitting(true);
 
     sendIntercept.sendWithRetry(input, (sent) => {
       setSubmitting(false);
+      if (pendingHandoff !== pending) return;
 
       if (!sent) {
+        clearHandoffWait();
         copyHandoffFallback(
           prompt,
           "发送未确认，生成指令已复制到剪贴板。",
@@ -509,53 +582,148 @@ export function createHandoffUtils(deps: HandoffDeps): HandoffUtils {
         return;
       }
 
+      pending.sent = true;
       setHandoffStatus("已发送交接指令；等待 AI 生成交接包……");
-      waitForHandoffPackage(baselineTurns, prompt);
-    });
-  }
-
-  function waitForHandoffPackage(
-    baselineTurns: number,
-    prompt: string,
-  ): void {
-    const startedAt = Date.now();
-    const TIMEOUT_MS = 180000; // 3 分钟
-
-    const timer = window.setInterval(() => {
-      if (isEngineDormant()) {
-        window.clearInterval(timer);
-        return;
-      }
-      // 避免在助手消息尚未出现（旧回答仍是最新）时误判为已生成
-      if (getTurns().length <= baselineTurns) {
-        if (Date.now() - startedAt > TIMEOUT_MS) {
-          window.clearInterval(timer);
-          copyHandoffFallback(
-            prompt,
-            "等待交接包超时，生成指令已复制到剪贴板。",
-            "等待 AI 生成交接包超时。生成指令已复制，可手动重新执行。",
-          );
-        }
-        return;
-      }
-
-      const result = extractLatestHandoffText();
-      if (result) {
-        window.clearInterval(timer);
-        setHandoffStatus("已检测到交接包，正在准备新对话……");
-        proceedOneClickHandoff(result);
-        return;
-      }
-
-      if (Date.now() - startedAt > TIMEOUT_MS) {
-        window.clearInterval(timer);
+      handoffTimeout = window.setTimeout(() => {
+        clearHandoffWait();
+        if (isEngineDormant()) return;
         copyHandoffFallback(
           prompt,
           "等待交接包超时，生成指令已复制到剪贴板。",
           "等待 AI 生成交接包超时。生成指令已复制，可手动重新执行。",
         );
+      }, 180000);
+      deps.flushTextIndex?.();
+      scheduleHandoffCheck();
+    });
+  }
+
+  function notifyConversationChanged(records: readonly TurnRecord[]): void {
+    const pending = pendingHandoff;
+    if (!pending) return;
+    if (window.location.href !== pending.sourceUrl) {
+      clearHandoffWait();
+      return;
+    }
+    let latest: TurnRecord | undefined;
+    for (let index = records.length - 1; index >= 0; index--) {
+      if (getTurnRole(records[index].element) !== "assistant") continue;
+      latest = records[index];
+      break;
+    }
+    const latestTurn = latest?.element ?? null;
+    const latestText = latest?.text ?? "";
+    if (pending.latestTurn === latestTurn && pending.latestText === latestText) {
+      return;
+    }
+    pending.latestTurn = latestTurn;
+    pending.latestText = latestText;
+    scheduleHandoffCheck();
+  }
+
+  function observeHandoffComposer(input: HTMLElement, pending: PendingHandoff): void {
+    const sendControl = composer.findSendControl(input, { allowDisabled: true });
+    let root = composer.getInputContainer(input);
+    if (sendControl) {
+      let ancestor = input.parentElement;
+      for (let depth = 0; ancestor && depth < 10; depth++) {
+        if (ancestor === document.body || ancestor === document.documentElement) break;
+        if (ancestor.contains(sendControl)) {
+          root = ancestor;
+          break;
+        }
+        ancestor = ancestor.parentElement;
       }
-    }, 600);
+    }
+    if (!root || root === document.body || root === document.documentElement) return;
+    const composerRoot = root;
+    const observeGeneration = (): void => {
+      if (pendingHandoff !== pending) return;
+      const hasStopControl = Array.from(
+        composerRoot.querySelectorAll(
+          "button, [role='button'], input[type='submit']",
+        ),
+      ).some((control) =>
+        composer.isStopControl(control) &&
+        control.getClientRects().length > 0 &&
+        window.getComputedStyle(control).visibility !== "hidden",
+      );
+      if (hasStopControl) {
+        pending.sawStopControl = true;
+        pending.generationCompleted = false;
+      } else if (
+        pending.sawStopControl &&
+        !pending.generationCompleted &&
+        composerRoot.isConnected &&
+        input.isConnected &&
+        composer.findSendControl(input, { allowDisabled: true })
+      ) {
+        pending.generationCompleted = true;
+        deps.flushTextIndex?.();
+        scheduleHandoffCheck();
+      }
+    };
+    composerObserver = new MutationObserver(observeGeneration);
+    composerObserver.observe(composerRoot, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: [
+        "aria-label",
+        "title",
+        "data-testid",
+        "data-tooltip",
+        "class",
+        "style",
+        "hidden",
+        "disabled",
+        "aria-disabled",
+      ],
+    });
+    observeGeneration();
+  }
+
+  function scheduleHandoffCheck(): void {
+    if (!pendingHandoff?.sent || handoffCheckTimer !== null) return;
+    handoffCheckTimer = window.setTimeout(checkPendingHandoff, 150);
+  }
+
+  function checkPendingHandoff(): void {
+    handoffCheckTimer = null;
+    const pending = pendingHandoff;
+    if (!pending) return;
+    if (isEngineDormant() || window.location.href !== pending.sourceUrl) {
+      clearHandoffWait();
+      return;
+    }
+    const turn = pending.latestTurn;
+    const text = pending.latestText;
+    if (!turn || !turn.isConnected || !text) return;
+    if (turn === pending.baselineTurn && text === pending.baselineText) return;
+    if (!pending.generationCompleted && !text.includes(PLAIN_HANDOFF_END)) return;
+    const result = extractHandoffText(turn, text, pending.generationCompleted);
+    if (!result && !pending.generationCompleted) return;
+    clearHandoffWait();
+    if (result) {
+      setHandoffStatus("已检测到交接包，正在准备新对话……");
+      proceedOneClickHandoff(result);
+    } else {
+      copyHandoffFallback(
+        pending.prompt,
+        "AI 已停止生成，但交接包格式不完整，生成指令已复制。",
+        "AI 已停止生成，但交接包格式无法识别。生成指令已复制，请调整格式后重试。",
+      );
+    }
+  }
+
+  function clearHandoffWait(): void {
+    pendingHandoff = null;
+    composerObserver?.disconnect();
+    composerObserver = null;
+    if (handoffCheckTimer !== null) window.clearTimeout(handoffCheckTimer);
+    if (handoffTimeout !== null) window.clearTimeout(handoffTimeout);
+    handoffCheckTimer = null;
+    handoffTimeout = null;
   }
 
   function proceedOneClickHandoff(result: HandoffPackage): void {
@@ -640,6 +808,7 @@ export function createHandoffUtils(deps: HandoffDeps): HandoffUtils {
     resumePendingHandoffPrompt();
   }
   function clearResumeTimer(): void {
+    clearHandoffWait();
     if (handoffResumeTimer !== null) {
       window.clearInterval(handoffResumeTimer);
     }
@@ -654,5 +823,6 @@ export function createHandoffUtils(deps: HandoffDeps): HandoffUtils {
     resumePendingHandoffPrompt,
     prepareNewConversationFromYaml,
     clearResumeTimer,
+    notifyConversationChanged,
   };
 }

@@ -155,6 +155,7 @@ function createHud(
       setHandoffStatus: vi.fn(),
       exportCleanContext: vi.fn(),
       startOneClickHandoff: vi.fn(),
+      notifyConversationChanged: vi.fn(),
       resumePendingHandoffPrompt: vi.fn(),
       prepareNewConversationFromYaml: vi.fn(),
       clearResumeTimer: vi.fn(),
