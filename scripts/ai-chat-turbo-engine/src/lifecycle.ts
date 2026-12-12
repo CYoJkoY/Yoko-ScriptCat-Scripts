@@ -404,7 +404,7 @@ export function initializeEngine(): void {
     setSubmitting: (value) => {
       isSubmitting = value;
     },
-    flushTextIndex,
+    flushTextIndex: () => flushTextIndex({ force: true }),
   });
 
   let hud: HudUtils | null = null;
@@ -829,6 +829,7 @@ export function initializeEngine(): void {
       return;
     }
     recordIndexedTokens();
+    handoff.notifyConversationChanged(turnTextIndex.getRecords());
     hud?.updateHudDashboard();
   }
 
@@ -875,6 +876,7 @@ export function initializeEngine(): void {
     if (options.force === true) {
       const remaining = turnTextIndex.flush();
       recordIndexedTokens();
+      handoff.notifyConversationChanged(turnTextIndex.getRecords());
       hud?.updateHudDashboard();
       return remaining;
     }
@@ -882,7 +884,10 @@ export function initializeEngine(): void {
     const remaining = turnTextIndex.flush({
       budgetMs: TEXT_INDEX_FRAME_BUDGET,
     });
-    if (remaining === 0) recordIndexedTokens();
+    if (remaining === 0) {
+      recordIndexedTokens();
+      handoff.notifyConversationChanged(turnTextIndex.getRecords());
+    }
     if (remaining > 0 && textIndexTimer === null && textIndexFrame === null) {
       textIndexFrame = window.requestAnimationFrame(() => {
         textIndexFrame = null;
@@ -998,6 +1003,7 @@ export function initializeEngine(): void {
    */
   function applyRouteNavigation(): boolean {
     if (!navigationTracker.observe(window.location)) return false;
+    handoff.notifyConversationChanged([]);
     resetTurnIndexForNavigation();
     codeBlocks.requestCodeScan();
     requestUpdate();
