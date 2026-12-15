@@ -579,7 +579,7 @@ describe("reported hosts", () => {
 });
 
 describe("bindNewChatShortcut", () => {
-  it("reports an in-page conversation boundary after the control is pressed", () => {
+  it("reports an in-page conversation boundary after the control is pressed", async () => {
     addControl({ "aria-label": "新建对话" });
     const page = createPage(
       "https://yuanbao.tencent.com/chat/naQivTmsDa/0SA6GtG4MqG",
@@ -589,6 +589,10 @@ describe("bindNewChatShortcut", () => {
 
     const unbind = bindNewChatShortcut(target, page, { onNewChat });
     target.dispatchEvent(shortcutEvent());
+    // The host handled the click synchronously; the boundary follows in the
+    // next task so it never re-enters the host's reactive graph.
+    expect(onNewChat).not.toHaveBeenCalled();
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(onNewChat).toHaveBeenCalledTimes(1);
     expect(page.location.assign).not.toHaveBeenCalled();
@@ -596,7 +600,26 @@ describe("bindNewChatShortcut", () => {
     unbind();
   });
 
-  it("reports the boundary when the control mounts inside the wait window", () => {
+  it("drops the boundary when the press moved the URL", async () => {
+    addControl({ "aria-label": "新建对话" });
+    const page = createPage(
+      "https://yuanbao.tencent.com/chat/naQivTmsDa/0SA6GtG4MqG",
+    );
+    const target = new EventTarget();
+    const onNewChat = vi.fn();
+
+    const unbind = bindNewChatShortcut(target, page, { onNewChat });
+    target.dispatchEvent(shortcutEvent());
+    // The site routed to another conversation while handling the click.
+    page.location.href = "https://yuanbao.tencent.com/chat/naQivTmsDa/next";
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(onNewChat).not.toHaveBeenCalled();
+
+    unbind();
+  });
+
+  it("reports the boundary when the control mounts inside the wait window", async () => {
     vi.useFakeTimers();
     try {
       const page = createPage(
@@ -611,6 +634,8 @@ describe("bindNewChatShortcut", () => {
 
       addRoleControl({ "aria-label": "新建对话" });
       vi.advanceTimersByTime(NEW_CHAT_CONTROL_WAIT_MS);
+      expect(onNewChat).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
 
       expect(onNewChat).toHaveBeenCalledTimes(1);
       expect(page.location.assign).not.toHaveBeenCalled();

@@ -1715,6 +1715,31 @@ describe("yuanbao model and mode memory", () => {
     reasoning.clearReasoningRestoreTimer();
   });
 
+  it("checks the boundary after a settle delay instead of reacting in place", async () => {
+    const fixture = installYuanbaoSelector("Hy3", "快速回答");
+    writeYuanbaoSelectionRecord({
+      model: "DeepSeek",
+      mode: "深度思考",
+      ts: Date.now(),
+    });
+    const reasoning = createReasoning();
+
+    reasoning.applyReasoningMemory();
+    await vi.advanceTimersByTimeAsync(1500);
+    const settledClicks = fixture.clicks.length;
+
+    reasoning.noteConversationBoundary();
+    fixture.resetMode("快速回答");
+    // The reset is observed, but the check is booked for later: nothing is
+    // read or pressed inside the site's mutation.
+    expect(fixture.clicks).toHaveLength(settledClicks);
+
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(fixture.label.textContent).toBe("深度思考");
+    expect(fixture.trigger.getAttribute("aria-expanded")).toBe("false");
+    reasoning.clearReasoningRestoreTimer();
+  });
+
   it("migrates a legacy reasoning record into the selection record", async () => {
     const fixture = installYuanbaoSelector("Hy3", "快速回答");
     writeReasoningRecord({

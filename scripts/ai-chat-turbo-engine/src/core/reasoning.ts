@@ -2959,10 +2959,11 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     stopBoundaryAudit();
     boundaryReruns = 0;
     boundaryTrigger = isYuanbaoHost() ? yuanbaoTrigger() : null;
-    boundaryObserver = new MutationObserver(() => {
-      if (!boundaryDrifted()) return;
-      scheduleBoundaryRerun();
-    });
+    // The observer only books a check. Reading the page here would query the
+    // whole document and force layout for every mutation batch the site emits,
+    // inside its own update; the debounced check does all reads once the page
+    // has settled.
+    boundaryObserver = new MutationObserver(scheduleBoundaryRerun);
     if (document.body) {
       boundaryObserver.observe(document.body, {
         childList: true,
@@ -2983,7 +2984,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       stopBoundaryAudit,
       REASONING_RESTORE_TIMEOUT_MS,
     );
-    if (boundaryDrifted()) scheduleBoundaryRerun();
+    scheduleBoundaryRerun();
   }
 
   /**
@@ -3024,6 +3025,15 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       boundaryRerunTimer = 0;
       if (boundaryReruns >= BOUNDARY_RERUN_LIMIT) {
         stopBoundaryAudit();
+        return;
+      }
+      // A restore of ours still owns the page state. Its open picker is not
+      // drift from the site's reset, and pressing the trigger underneath it
+      // would fight the restore; wait for it to settle instead of dropping
+      // the check, since the mutations it emits may all land before this
+      // timer fired. The audit deadline bounds the wait.
+      if (applyingReasoning || reasoningRestoreRunning) {
+        scheduleBoundaryRerun();
         return;
       }
       // The mutations may have come from a restore that is now settled, so
