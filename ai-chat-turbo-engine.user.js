@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.43
+// @version      0.23.44
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -7759,10 +7759,7 @@ ${CODE_FENCE}
       stopBoundaryAudit();
       boundaryReruns = 0;
       boundaryTrigger = isYuanbaoHost() ? yuanbaoTrigger() : null;
-      boundaryObserver = new MutationObserver(() => {
-        if (!boundaryDrifted()) return;
-        scheduleBoundaryRerun();
-      });
+      boundaryObserver = new MutationObserver(scheduleBoundaryRerun);
       if (document.body) {
         boundaryObserver.observe(document.body, {
           childList: true,
@@ -7783,7 +7780,7 @@ ${CODE_FENCE}
         stopBoundaryAudit,
         REASONING_RESTORE_TIMEOUT_MS
       );
-      if (boundaryDrifted()) scheduleBoundaryRerun();
+      scheduleBoundaryRerun();
     }
     function boundaryDrifted() {
       const record = readYuanbaoSelectionRecord();
@@ -7812,6 +7809,10 @@ ${CODE_FENCE}
         boundaryRerunTimer = 0;
         if (boundaryReruns >= BOUNDARY_RERUN_LIMIT) {
           stopBoundaryAudit();
+          return;
+        }
+        if (applyingReasoning || reasoningRestoreRunning) {
+          scheduleBoundaryRerun();
           return;
         }
         if (!boundaryDrifted()) return;
@@ -9589,7 +9590,7 @@ ${CODE_FENCE}
     const control = findNewChatControl(page.document, page.location);
     if (control !== null) {
       control.click();
-      hooks.onNewChat?.();
+      notifyNewChatAfterHostPress(page, hooks);
       return true;
     }
     if (platform.newChatControlSelectors === void 0) {
@@ -9603,12 +9604,20 @@ ${CODE_FENCE}
       const lateControl = findNewChatControl(page.document, page.location);
       if (lateControl !== null) {
         lateControl.click();
-        hooks.onNewChat?.();
+        notifyNewChatAfterHostPress(page, hooks);
         return;
       }
       openNewChatRoute(page, platform);
     }, NEW_CHAT_CONTROL_WAIT_MS);
     return false;
+  }
+  function notifyNewChatAfterHostPress(page, hooks) {
+    const pressedHref = page.location.href;
+    const view = page.document.defaultView ?? window;
+    view.setTimeout(() => {
+      if (page.location.href !== pressedHref) return;
+      hooks.onNewChat?.();
+    }, 0);
   }
   function bindNewChatShortcut(target, page, hooks = {}) {
     let sawShortcutKeyDown = false;
@@ -14945,7 +14954,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.43";
+    const VERSION = "0.23.44";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
