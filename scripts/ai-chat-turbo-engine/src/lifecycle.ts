@@ -108,6 +108,15 @@ export function initializeEngine(): void {
   let takeoverArmed = false;
   takeoverArmed = consumeTakeoverIntent();
   bindNewChatShortcut(window, page, {
+    onNewChat: () => {
+      // The site resets the conversation in place, so the same invalidation a
+      // SPA route change performs must run here too; the URL does not move.
+      resetTurnIndexForNavigation();
+      handoff.notifyConversationChanged([]);
+      reasoning.noteConversationBoundary();
+      toolMemory.scheduleRestore();
+      requestUpdate();
+    },
     armReservedKeyTakeover: () => {
       if (state.newChatShortcutLock !== true) return;
       takeoverArmed = true;
@@ -1010,6 +1019,18 @@ export function initializeEngine(): void {
     return true;
   }
 
+  /**
+   * Re-apply per-conversation state after an SPA route change.
+   *
+   * The reasoning restore is rescheduled from scratch, and the tool restore
+   * re-polls, because both store what the outgoing conversation already
+   * settled and would otherwise skip the new one.
+   */
+  function scheduleConversationRestores(): void {
+    reasoning.scheduleReasoningRestore();
+    toolMemory.scheduleRestore();
+  }
+
   function runScheduledUpdate(): void {
     scheduleTimer = null;
     // A sidebar transition started after this frame was booked. Defer the
@@ -1094,8 +1115,7 @@ export function initializeEngine(): void {
       window.setTimeout(() => {
         if (syncEngineActivation()) return;
         if (!applyRouteNavigation()) return;
-        reasoning.scheduleReasoningRestore();
-        toolMemory.scheduleRestore();
+        scheduleConversationRestores();
       }, 0);
       return result;
     };
@@ -1113,8 +1133,7 @@ export function initializeEngine(): void {
     window.addEventListener("popstate", () => {
       if (syncEngineActivation()) return;
       if (!applyRouteNavigation()) return;
-      reasoning.scheduleReasoningRestore();
-      toolMemory.scheduleRestore();
+      scheduleConversationRestores();
     });
   }
 

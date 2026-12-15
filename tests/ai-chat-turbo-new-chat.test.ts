@@ -579,6 +579,65 @@ describe("reported hosts", () => {
 });
 
 describe("bindNewChatShortcut", () => {
+  it("reports an in-page conversation boundary after the control is pressed", () => {
+    addControl({ "aria-label": "新建对话" });
+    const page = createPage(
+      "https://yuanbao.tencent.com/chat/naQivTmsDa/0SA6GtG4MqG",
+    );
+    const target = new EventTarget();
+    const onNewChat = vi.fn();
+
+    const unbind = bindNewChatShortcut(target, page, { onNewChat });
+    target.dispatchEvent(shortcutEvent());
+
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+    expect(page.location.assign).not.toHaveBeenCalled();
+
+    unbind();
+  });
+
+  it("reports the boundary when the control mounts inside the wait window", () => {
+    vi.useFakeTimers();
+    try {
+      const page = createPage(
+        "https://yuanbao.tencent.com/chat/naQivTmsDa/0SA6GtG4MqG",
+      );
+      const target = new EventTarget();
+      const onNewChat = vi.fn();
+
+      const unbind = bindNewChatShortcut(target, page, { onNewChat });
+      target.dispatchEvent(shortcutEvent());
+      expect(onNewChat).not.toHaveBeenCalled();
+
+      addRoleControl({ "aria-label": "新建对话" });
+      vi.advanceTimersByTime(NEW_CHAT_CONTROL_WAIT_MS);
+
+      expect(onNewChat).toHaveBeenCalledTimes(1);
+      expect(page.location.assign).not.toHaveBeenCalled();
+
+      unbind();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    "https://zchat.z.ai/c/abc",
+    "https://chat.deepseek.com/a/chat/s/9f1d6c6e-1b3f-4a51-8f2c-3d1f0a7b2c44",
+  ])("does not report a boundary when the press navigates away (%s)", (href) => {
+    const page = createPage(href);
+    const target = new EventTarget();
+    const onNewChat = vi.fn();
+
+    const unbind = bindNewChatShortcut(target, page, { onNewChat });
+    target.dispatchEvent(shortcutEvent());
+
+    expect(page.location.assign).toHaveBeenCalledTimes(1);
+    expect(onNewChat).not.toHaveBeenCalled();
+
+    unbind();
+  });
+
   it("registers one page-lifetime listener and stops on unbind", () => {
     const control = addControl({ "aria-label": "New chat" });
     const click = vi.spyOn(control, "click");
