@@ -290,7 +290,7 @@ export function handleNewChatShortcut(
   const control = findNewChatControl(page.document, page.location);
   if (control !== null) {
     control.click();
-    hooks.onNewChat?.();
+    notifyNewChatAfterHostPress(page, hooks);
     return true;
   }
 
@@ -314,12 +314,37 @@ export function handleNewChatShortcut(
     const lateControl = findNewChatControl(page.document, page.location);
     if (lateControl !== null) {
       lateControl.click();
-      hooks.onNewChat?.();
+      notifyNewChatAfterHostPress(page, hooks);
       return;
     }
     openNewChatRoute(page, platform);
   }, NEW_CHAT_CONTROL_WAIT_MS);
   return false;
+}
+
+/**
+ * Report the boundary after the host finished handling its own click.
+ *
+ * The site updates its reactive state synchronously from the control's
+ * click. Running the follow-up work in that same event stack (restore
+ * clicks, closing an overflow menu) re-enters the host's graph while one of
+ * its signals is still computing, which the host reports as a framework
+ * error. The next task runs after its handlers and microtasks returned.
+ *
+ * A press that moved the URL is already covered by the SPA route path, which
+ * invalidates the same state against the new document, so it is not reported
+ * again as an in-place boundary.
+ */
+function notifyNewChatAfterHostPress(
+  page: NewChatPage,
+  hooks: NewChatShortcutHooks,
+): void {
+  const pressedHref = page.location.href;
+  const view = page.document.defaultView ?? window;
+  view.setTimeout(() => {
+    if (page.location.href !== pressedHref) return;
+    hooks.onNewChat?.();
+  }, 0);
 }
 
 export interface NewChatShortcutHooks {
@@ -328,6 +353,9 @@ export interface NewChatShortcutHooks {
    * conversation may have been reset in place. Consumers use this as a
    * conversation boundary: a route jump is not reported because the document
    * is replaced and the next page boots from scratch.
+   *
+   * Called in the task after the press, never inside the site's own click
+   * handler.
    */
   onNewChat?: () => void;
   /**
