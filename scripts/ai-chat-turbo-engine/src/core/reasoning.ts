@@ -69,6 +69,8 @@ export interface ReasoningUtils {
   applyReasoningMemory(): void;
   clearReasoningRestoreTimer(): void;
   scheduleReasoningRestore(): void;
+  /** Re-audit the restore after the site resets the conversation in place. */
+  noteConversationBoundary(): void;
   teardown(): void;
   isRestorePending(): boolean;
   attachStatusNode(node: HTMLElement | null): void;
@@ -143,8 +145,15 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   // screen, so remember what this document has already restored.
   let yuanbaoAppliedKey = "";
   let yuanbaoAppliedAt = 0;
+  let boundaryObserver: MutationObserver | null = null;
+  let boundaryDeadline = 0;
+  let boundaryRerunTimer = 0;
+  let boundaryReruns = 0;
+  let boundaryTrigger: HTMLElement | null = null;
   const YUANBAO_APPLIED_WINDOW_MS = 15000;
   const REASONING_RESTORE_TIMEOUT_MS = 10000;
+  const BOUNDARY_RERUN_LIMIT = 2;
+  const BOUNDARY_SETTLE_MS = 300;
   const CHATGPT_MENU_TIMEOUT_MS = 1800;
   const CHATGPT_TOGGLE_SETTLE_MS = 800;
   const DETAIL_TEXT = {
@@ -329,9 +338,23 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     const nextKey = `${location.origin}${location.pathname}`;
     if (nextKey === conversationKey) return;
     conversationKey = nextKey;
+    resetRestoreScope();
+  }
+
+  /**
+   * Forget what the current document concluded about the conversation.
+   *
+   * A restore cycle ends by disconnecting its observer and marking itself
+   * done. That is correct while the page keeps showing the restored values,
+   * but an in-place new chat resets the composer afterwards with the same
+   * URL, so the record must be treated as unapplied again.
+   */
+  function resetRestoreScope(): void {
     correctedToggleAttempts.clear();
     chatGptToggleAttempts.clear();
     choiceRestoreAttempts.clear();
+    yuanbaoAppliedKey = "";
+    yuanbaoAppliedAt = 0;
     reasoningRestoreDetail = null;
     lastRestoreSummary = "";
     renderReasoningStatus();
@@ -2842,6 +2865,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   }
 
   function teardown(): void {
+    stopBoundaryAudit();
     clearReasoningRestoreTimer();
     removeInteractionHandler();
   }
@@ -2876,6 +2900,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   }
 
   function scheduleReasoningRestore(): void {
+    stopBoundaryAudit();
     clearReasoningRestoreTimer();
     syncConversationScope();
     reasoningRestoreDone = false;
@@ -2918,6 +2943,110 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (isChatGptHost()) queueReasoningRestore();
     else applyReasoningMemory();
   }
+
+  /**
+   * Re-audit the restore after an in-place new chat.
+   *
+   * The site resets the conversation asynchronously after its control is
+   * pressed, so the record can be applied to the outgoing controls and the
+   * cycle can finish before the reset renders. Wait for the selector state to
+   * change, then run the restore again; a bounded number of reruns keeps a
+   * site that never resets from looping, and the deadline covers a reset that
+   * arrives late.
+   */
+  function noteConversationBoundary(): void {
+    if (isEngineDormant() || !state.rememberReasoning) return;
+    stopBoundaryAudit();
+    boundaryReruns = 0;
+    boundaryTrigger = isYuanbaoHost() ? yuanbaoTrigger() : null;
+    boundaryObserver = new MutationObserver(() => {
+      if (!boundaryDrifted()) return;
+      scheduleBoundaryRerun();
+    });
+    if (document.body) {
+      boundaryObserver.observe(document.body, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: [
+          "aria-expanded",
+          "aria-checked",
+          "aria-selected",
+          "aria-pressed",
+          "data-input-label",
+          "data-state",
+        ],
+      });
+    }
+    boundaryDeadline = window.setTimeout(
+      stopBoundaryAudit,
+      REASONING_RESTORE_TIMEOUT_MS,
+    );
+    if (boundaryDrifted()) scheduleBoundaryRerun();
+  }
+
+  /**
+   * Whether the page no longer shows the remembered values.
+   *
+   * The in-place reset usually rebuilds the switcher, so a replaced trigger is
+   * drift even before its text changes; the visible mode and an open picker
+   * cover the rest. Other hosts expose the control directly.
+   */
+  function boundaryDrifted(): boolean {
+    const record = readYuanbaoSelectionRecord();
+    if (isYuanbaoHost() || record) {
+      const trigger = yuanbaoTrigger();
+      if (!record || !trigger) return true;
+      if (trigger !== boundaryTrigger) return true;
+      if (yuanbaoPanelOpen(trigger) || yuanbaoMainMenu() || yuanbaoModelMenu()) {
+        return true;
+      }
+      return (
+        Boolean(record.mode) &&
+        !selectionMatches(yuanbaoModeValue(trigger), record.mode || "")
+      );
+    }
+    const records = readReasoningRecords();
+    const saved = records[0];
+    if (!saved) return true;
+    const control = findRememberedControl(saved);
+    if (!control) return true;
+    if (saved.mode === "toggle") {
+      return controlOnState(control) !== (saved.on === true);
+    }
+    return !choiceLooksApplied(saved, control);
+  }
+
+  function scheduleBoundaryRerun(): void {
+    if (boundaryRerunTimer) return;
+    boundaryRerunTimer = window.setTimeout(() => {
+      boundaryRerunTimer = 0;
+      if (boundaryReruns >= BOUNDARY_RERUN_LIMIT) {
+        stopBoundaryAudit();
+        return;
+      }
+      // The mutations may have come from a restore that is now settled, so
+      // decide from the live page state rather than the record that woke us.
+      if (!boundaryDrifted()) return;
+      boundaryReruns += 1;
+      resetRestoreScope();
+      reasoningRestoreDone = false;
+      boundaryTrigger = isYuanbaoHost() ? yuanbaoTrigger() : null;
+      applyReasoningMemory();
+    }, BOUNDARY_SETTLE_MS);
+  }
+
+  function stopBoundaryAudit(): void {
+    boundaryObserver?.disconnect();
+    boundaryObserver = null;
+    if (boundaryDeadline) window.clearTimeout(boundaryDeadline);
+    boundaryDeadline = 0;
+    if (boundaryRerunTimer) window.clearTimeout(boundaryRerunTimer);
+    boundaryRerunTimer = 0;
+    boundaryReruns = 0;
+    boundaryTrigger = null;
+  }
   function attachStatusNode(node: HTMLElement | null): void {
     reasoningStatusNode = node;
   }
@@ -2936,6 +3065,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     applyReasoningMemory,
     clearReasoningRestoreTimer,
     scheduleReasoningRestore,
+    noteConversationBoundary,
     teardown,
     isRestorePending: () => restoreCoordinator.isPending("reasoning"),
     attachStatusNode,

@@ -1323,6 +1323,7 @@ interface YuanbaoFixture {
   modelMenu: () => HTMLElement | null;
   mainMenu: () => HTMLElement | null;
   selectMode: (mode: string) => void;
+  resetMode: (mode: string) => void;
 }
 
 function installYuanbaoSelector(
@@ -1454,6 +1455,12 @@ function installYuanbaoSelector(
     selectMode: (next: string) => {
       const row = modeRows.get(next);
       if (row) row.click();
+    },
+    resetMode: (next: string) => {
+      // The site resets the conversation itself: the mode goes back to its
+      // default without the picker being used, so rows and the label change
+      // together.
+      applyMode(next, false);
     },
   };
 }
@@ -1656,6 +1663,54 @@ describe("yuanbao model and mode memory", () => {
     expect(fixture.trigger.getAttribute("aria-expanded")).toBe("false");
     expect(fixture.mainMenu()).toBeNull();
     expect(fixture.modelMenu()).toBeNull();
+    expect(fixture.clicks).toHaveLength(settledClicks);
+    reasoning.clearReasoningRestoreTimer();
+  });
+
+  it("restores again after an in-place new chat resets the selector", async () => {
+    const fixture = installYuanbaoSelector("Hy3", "快速回答");
+    writeYuanbaoSelectionRecord({
+      model: "DeepSeek",
+      mode: "深度思考",
+      ts: Date.now(),
+    });
+    const reasoning = createReasoning();
+
+    reasoning.applyReasoningMemory();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(fixture.label.textContent).toBe("深度思考");
+    expect(fixture.trigger.getAttribute("aria-expanded")).toBe("false");
+
+    // The site's own new-chat control resets the conversation in place: same
+    // URL, same trigger element, but the switcher goes back to its default.
+    reasoning.noteConversationBoundary();
+    fixture.resetMode("快速回答");
+    await vi.advanceTimersByTimeAsync(3000);
+
+    expect(fixture.label.textContent).toBe("深度思考");
+    expect(fixture.trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(fixture.mainMenu()).toBeNull();
+    expect(fixture.modelMenu()).toBeNull();
+    reasoning.clearReasoningRestoreTimer();
+  });
+
+  it("does not reopen the picker when nothing drifted after a new chat", async () => {
+    const fixture = installYuanbaoSelector("Hy3", "快速回答");
+    writeYuanbaoSelectionRecord({
+      model: "DeepSeek",
+      mode: "深度思考",
+      ts: Date.now(),
+    });
+    const reasoning = createReasoning();
+
+    reasoning.applyReasoningMemory();
+    await vi.advanceTimersByTimeAsync(1500);
+    const settledClicks = fixture.clicks.length;
+
+    reasoning.noteConversationBoundary();
+    await vi.advanceTimersByTimeAsync(3000);
+
+    expect(fixture.trigger.getAttribute("aria-expanded")).toBe("false");
     expect(fixture.clicks).toHaveLength(settledClicks);
     reasoning.clearReasoningRestoreTimer();
   });

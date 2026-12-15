@@ -273,6 +273,7 @@ function openNewChatRoute(
 export function handleNewChatShortcut(
   event: KeyboardEvent,
   page: NewChatPage,
+  hooks: NewChatShortcutHooks = {},
 ): boolean {
   if (event.defaultPrevented === true || event.isComposing === true) return false;
   if (classifyNewChatShortcut(event) === null) return false;
@@ -289,6 +290,7 @@ export function handleNewChatShortcut(
   const control = findNewChatControl(page.document, page.location);
   if (control !== null) {
     control.click();
+    hooks.onNewChat?.();
     return true;
   }
 
@@ -312,6 +314,7 @@ export function handleNewChatShortcut(
     const lateControl = findNewChatControl(page.document, page.location);
     if (lateControl !== null) {
       lateControl.click();
+      hooks.onNewChat?.();
       return;
     }
     openNewChatRoute(page, platform);
@@ -320,6 +323,13 @@ export function handleNewChatShortcut(
 }
 
 export interface NewChatShortcutHooks {
+  /**
+   * The press was satisfied in this page by the site's own control, so the
+   * conversation may have been reset in place. Consumers use this as a
+   * conversation boundary: a route jump is not reported because the document
+   * is replaced and the next page boots from scratch.
+   */
+  onNewChat?: () => void;
   /**
    * Arms a deferred Keyboard Lock takeover when the press only arrived as
    * `keyup`, meaning the browser consumed the `keydown` for its own shortcut.
@@ -370,7 +380,7 @@ export function bindNewChatShortcut(
         const keyDownWasSeen = sawShortcutKeyDown;
         sawShortcutKeyDown = false;
         if (keyDownWasSeen === false) {
-          handleNewChatShortcut(event, page);
+          handleNewChatShortcut(event, page, hooks);
           // Only the reserved primary can be swallowed by the browser, so the
           // takeover intent is not worth arming for the alternative. A
           // navigating site starts the route during the keyup, which kills its
@@ -384,7 +394,7 @@ export function bindNewChatShortcut(
         return;
       }
     }
-    if (event.type === "keydown") handleNewChatShortcut(event, page);
+    if (event.type === "keydown") handleNewChatShortcut(event, page, hooks);
   };
   target.addEventListener("keydown", listener, { capture: true, passive: false });
   target.addEventListener("keyup", listener, { capture: true, passive: false });
