@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.42
+// @version      0.23.43
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -5451,8 +5451,15 @@ ${CODE_FENCE}
     let yuanbaoActionStatus = "";
     let yuanbaoAppliedKey = "";
     let yuanbaoAppliedAt = 0;
+    let boundaryObserver = null;
+    let boundaryDeadline = 0;
+    let boundaryRerunTimer = 0;
+    let boundaryReruns = 0;
+    let boundaryTrigger = null;
     const YUANBAO_APPLIED_WINDOW_MS = 15e3;
     const REASONING_RESTORE_TIMEOUT_MS = 1e4;
+    const BOUNDARY_RERUN_LIMIT = 2;
+    const BOUNDARY_SETTLE_MS = 300;
     const CHATGPT_MENU_TIMEOUT_MS = 1800;
     const CHATGPT_TOGGLE_SETTLE_MS = 800;
     const DETAIL_TEXT = {
@@ -5592,9 +5599,14 @@ ${CODE_FENCE}
       const nextKey = `${location.origin}${location.pathname}`;
       if (nextKey === conversationKey) return;
       conversationKey = nextKey;
+      resetRestoreScope();
+    }
+    function resetRestoreScope() {
       correctedToggleAttempts.clear();
       chatGptToggleAttempts.clear();
       choiceRestoreAttempts.clear();
+      yuanbaoAppliedKey = "";
+      yuanbaoAppliedAt = 0;
       reasoningRestoreDetail = null;
       lastRestoreSummary = "";
       renderReasoningStatus();
@@ -7678,6 +7690,7 @@ ${CODE_FENCE}
       reasoningMenuTrigger = null;
     }
     function teardown() {
+      stopBoundaryAudit();
       clearReasoningRestoreTimer();
       removeInteractionHandler();
     }
@@ -7707,6 +7720,7 @@ ${CODE_FENCE}
       applyingReasoning = false;
     }
     function scheduleReasoningRestore() {
+      stopBoundaryAudit();
       clearReasoningRestoreTimer();
       syncConversationScope();
       reasoningRestoreDone = false;
@@ -7740,6 +7754,84 @@ ${CODE_FENCE}
       if (isChatGptHost()) queueReasoningRestore();
       else applyReasoningMemory();
     }
+    function noteConversationBoundary() {
+      if (isEngineDormant() || !state.rememberReasoning) return;
+      stopBoundaryAudit();
+      boundaryReruns = 0;
+      boundaryTrigger = isYuanbaoHost() ? yuanbaoTrigger() : null;
+      boundaryObserver = new MutationObserver(() => {
+        if (!boundaryDrifted()) return;
+        scheduleBoundaryRerun();
+      });
+      if (document.body) {
+        boundaryObserver.observe(document.body, {
+          childList: true,
+          characterData: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: [
+            "aria-expanded",
+            "aria-checked",
+            "aria-selected",
+            "aria-pressed",
+            "data-input-label",
+            "data-state"
+          ]
+        });
+      }
+      boundaryDeadline = window.setTimeout(
+        stopBoundaryAudit,
+        REASONING_RESTORE_TIMEOUT_MS
+      );
+      if (boundaryDrifted()) scheduleBoundaryRerun();
+    }
+    function boundaryDrifted() {
+      const record = readYuanbaoSelectionRecord();
+      if (isYuanbaoHost() || record) {
+        const trigger = yuanbaoTrigger();
+        if (!record || !trigger) return true;
+        if (trigger !== boundaryTrigger) return true;
+        if (yuanbaoPanelOpen(trigger) || yuanbaoMainMenu() || yuanbaoModelMenu()) {
+          return true;
+        }
+        return Boolean(record.mode) && !selectionMatches(yuanbaoModeValue(trigger), record.mode || "");
+      }
+      const records = readReasoningRecords();
+      const saved = records[0];
+      if (!saved) return true;
+      const control = findRememberedControl(saved);
+      if (!control) return true;
+      if (saved.mode === "toggle") {
+        return controlOnState(control) !== (saved.on === true);
+      }
+      return !choiceLooksApplied(saved, control);
+    }
+    function scheduleBoundaryRerun() {
+      if (boundaryRerunTimer) return;
+      boundaryRerunTimer = window.setTimeout(() => {
+        boundaryRerunTimer = 0;
+        if (boundaryReruns >= BOUNDARY_RERUN_LIMIT) {
+          stopBoundaryAudit();
+          return;
+        }
+        if (!boundaryDrifted()) return;
+        boundaryReruns += 1;
+        resetRestoreScope();
+        reasoningRestoreDone = false;
+        boundaryTrigger = isYuanbaoHost() ? yuanbaoTrigger() : null;
+        applyReasoningMemory();
+      }, BOUNDARY_SETTLE_MS);
+    }
+    function stopBoundaryAudit() {
+      boundaryObserver?.disconnect();
+      boundaryObserver = null;
+      if (boundaryDeadline) window.clearTimeout(boundaryDeadline);
+      boundaryDeadline = 0;
+      if (boundaryRerunTimer) window.clearTimeout(boundaryRerunTimer);
+      boundaryRerunTimer = 0;
+      boundaryReruns = 0;
+      boundaryTrigger = null;
+    }
     function attachStatusNode(node) {
       reasoningStatusNode = node;
     }
@@ -7756,6 +7848,7 @@ ${CODE_FENCE}
       applyReasoningMemory,
       clearReasoningRestoreTimer,
       scheduleReasoningRestore,
+      noteConversationBoundary,
       teardown,
       isRestorePending: () => restoreCoordinator.isPending("reasoning"),
       attachStatusNode,
@@ -9483,7 +9576,7 @@ ${CODE_FENCE}
     clearPlatformDraft(page, platform);
     location2.reload();
   }
-  function handleNewChatShortcut(event, page) {
+  function handleNewChatShortcut(event, page, hooks = {}) {
     if (event.defaultPrevented === true || event.isComposing === true) return false;
     if (classifyNewChatShortcut(event) === null) return false;
     const { location: location2 } = page;
@@ -9496,6 +9589,7 @@ ${CODE_FENCE}
     const control = findNewChatControl(page.document, page.location);
     if (control !== null) {
       control.click();
+      hooks.onNewChat?.();
       return true;
     }
     if (platform.newChatControlSelectors === void 0) {
@@ -9509,6 +9603,7 @@ ${CODE_FENCE}
       const lateControl = findNewChatControl(page.document, page.location);
       if (lateControl !== null) {
         lateControl.click();
+        hooks.onNewChat?.();
         return;
       }
       openNewChatRoute(page, platform);
@@ -9526,7 +9621,7 @@ ${CODE_FENCE}
           const keyDownWasSeen = sawShortcutKeyDown;
           sawShortcutKeyDown = false;
           if (keyDownWasSeen === false) {
-            handleNewChatShortcut(event, page);
+            handleNewChatShortcut(event, page, hooks);
             const isPrimaryShortcut = classifyNewChatShortcut(event) === "primary";
             if (isPrimaryShortcut === true) {
               hooks.rememberTakeoverIntent?.();
@@ -9536,7 +9631,7 @@ ${CODE_FENCE}
           return;
         }
       }
-      if (event.type === "keydown") handleNewChatShortcut(event, page);
+      if (event.type === "keydown") handleNewChatShortcut(event, page, hooks);
     };
     target.addEventListener("keydown", listener, { capture: true, passive: false });
     target.addEventListener("keyup", listener, { capture: true, passive: false });
@@ -14850,7 +14945,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.42";
+    const VERSION = "0.23.43";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
@@ -14864,6 +14959,13 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
     let takeoverArmed = false;
     takeoverArmed = consumeTakeoverIntent();
     bindNewChatShortcut(window, page, {
+      onNewChat: () => {
+        resetTurnIndexForNavigation();
+        handoff.notifyConversationChanged([]);
+        reasoning.noteConversationBoundary();
+        toolMemory.scheduleRestore();
+        requestUpdate();
+      },
       armReservedKeyTakeover: () => {
         if (state.newChatShortcutLock !== true) return;
         takeoverArmed = true;
@@ -15530,6 +15632,10 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
       requestUpdate();
       return true;
     }
+    function scheduleConversationRestores() {
+      reasoning.scheduleReasoningRestore();
+      toolMemory.scheduleRestore();
+    }
     function runScheduledUpdate() {
       scheduleTimer = null;
       if (motionQuiet.isQuiet()) {
@@ -15599,8 +15705,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
         window.setTimeout(() => {
           if (syncEngineActivation()) return;
           if (!applyRouteNavigation()) return;
-          reasoning.scheduleReasoningRestore();
-          toolMemory.scheduleRestore();
+          scheduleConversationRestores();
         }, 0);
         return result;
       };
@@ -15616,8 +15721,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
       window.addEventListener("popstate", () => {
         if (syncEngineActivation()) return;
         if (!applyRouteNavigation()) return;
-        reasoning.scheduleReasoningRestore();
-        toolMemory.scheduleRestore();
+        scheduleConversationRestores();
       });
     }
     function teardownEngine() {
