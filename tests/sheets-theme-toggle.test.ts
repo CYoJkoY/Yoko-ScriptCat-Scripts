@@ -847,6 +847,25 @@ describe("canvas theme", () => {
     }
   });
 
+  it("restores assigned canvas styles when switching back to light", () => {
+    const grid = makeGridCanvas([0, 0, 0, 0]);
+    const context = grid.element.getContext("2d") as unknown as FakeCanvasContext;
+    const controller = install(document);
+    try {
+      context.fillStyle = "#ffffff";
+      context.strokeStyle = "#c4c7c5";
+      controller.setMode(THEME_MODE.DARK);
+      expect(context.rawFill()).toBe("#202124");
+      expect(context.rawStroke()).toBe("#5f6368");
+
+      controller.setMode(THEME_MODE.LIGHT);
+      expect(context.rawFill()).toBe("#ffffff");
+      expect(context.rawStroke()).toBe("#c4c7c5");
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it("leaves draws untouched while the light theme is active", () => {
     const grid = makeGridCanvas([0, 0, 0, 0]);
     const context = grid.element.getContext("2d") as unknown as FakeCanvasContext;
@@ -1221,6 +1240,32 @@ describe("canvas theme", () => {
       cacheContext.fillStyle = "#ffffff";
       cacheContext.fillRect();
       expect(cacheContext.drawn("fillRect")).toBe("#202124");
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("rebuilds tile cache pixels from their original image on every mode switch", () => {
+    const controller = install(document);
+    try {
+      const initial = Array.from({ length: 16 }, () => [255, 255, 255, 255]).flat();
+      initial.splice(4, 4, 200, 200, 200, 255);
+      const cache = makeCanvas(initial, 4, 4);
+      const grid = makeGridCanvas([0, 0, 0, 0]);
+      const gridContext = grid.element.getContext("2d") as unknown as FakeCanvasContext;
+      controller.setMode(THEME_MODE.DARK);
+      gridContext.drawImage(cache.element, 0, 0, 4, 4);
+      const firstDark = Array.from(cache.pixels);
+      expect(firstDark.slice(4, 8)).not.toEqual([200, 200, 200, 255]);
+
+      controller.setMode(THEME_MODE.LIGHT);
+      expect(Array.from(cache.pixels)).toEqual(initial);
+      for (let index = 0; index < 5; index += 1) {
+        controller.setMode(THEME_MODE.DARK);
+        expect(Array.from(cache.pixels)).toEqual(firstDark);
+        controller.setMode(THEME_MODE.LIGHT);
+        expect(Array.from(cache.pixels)).toEqual(initial);
+      }
     } finally {
       controller.dispose();
     }

@@ -97,6 +97,7 @@ interface StyleBinding {
   setAssigned(self: object, value: unknown): void;
   deleteAssigned(self: object): void;
   writeRaw(self: object, value: unknown): void;
+  refresh(self: object): void;
   restore(): void;
 }
 
@@ -190,6 +191,11 @@ function hookStyleProperty(
       assigned.delete(self);
     },
     writeRaw: (self, value) => writeOriginal(self, value),
+    refresh: (self) => {
+      if (!assigned.has(self)) return;
+      const value = assigned.get(self);
+      writeOriginal(self, remap(self, value));
+    },
     restore: () => {
       const current = Object.getOwnPropertyDescriptor(prototype, property);
       if (current === undefined || current.get !== accessor.get) return;
@@ -296,6 +302,7 @@ export function installCanvasTheme(options: CanvasThemeOptions = {}): CanvasThem
    */
   const foreignSources = new WeakSet<object>();
   const rendered = new WeakMap<HTMLCanvasElement, ThemeMode>();
+  const sourceSnapshots = new WeakMap<HTMLCanvasElement, ImageData>();
   const records = new WeakMap<HTMLCanvasElement, Map<number, RoleRecord>>();
   /** Rectangles where `drawImage` was called; kept for the bridge mask. */
   const imageRects = new WeakMap<HTMLCanvasElement, Array<readonly [number, number, number, number]>>();
@@ -394,6 +401,7 @@ export function installCanvasTheme(options: CanvasThemeOptions = {}): CanvasThem
   const stroke = constructor === null ? null : hookStyleProperty(constructor.prototype, "strokeStyle", remap("edge"));
   if (fill !== null) restores.push(fill.restore);
   if (stroke !== null) restores.push(stroke.restore);
+  const styleBindings: StyleBinding[] = [fill, stroke].filter((binding): binding is StyleBinding => binding !== null);
 
   // OffscreenCanvas has its own context prototype, so the hooks above never see
   // a cache Sheets renders there. Style hooks alone are enough: once such a
@@ -405,7 +413,10 @@ export function installCanvasTheme(options: CanvasThemeOptions = {}): CanvasThem
       ["strokeStyle", "edge"],
     ] as const) {
       const binding = hookStyleProperty(offscreenConstructor.prototype, property, remap(role));
-      if (binding !== null) restores.push(binding.restore);
+      if (binding !== null) {
+        restores.push(binding.restore);
+        styleBindings.push(binding);
+      }
     }
   }
 
@@ -614,6 +625,18 @@ export function installCanvasTheme(options: CanvasThemeOptions = {}): CanvasThem
     }
   };
 
+  const writePixels = (canvas: HTMLCanvasElement, image: ImageData): boolean => {
+    const context = canvas.getContext("2d");
+    if (context === null) return false;
+    try {
+      context.putImageData(image, 0, 0);
+      return true;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "SecurityError") return false;
+      throw error;
+    }
+  };
+
   /**
    * The roles recorded for `canvas`. A tile cache painted before the hooks
    * existed has none of its own, yet it holds the same paint as the grid it was
@@ -764,8 +787,9 @@ export function installCanvasTheme(options: CanvasThemeOptions = {}): CanvasThem
         paper += 1;
       }
     }
-    // A canvas with nothing on it yet is a render buffer, not an image.
-    if (sampled === 0) return true;
+    // An empty render buffer has no pixels to theme yet; leave it eligible for
+    // another verdict once Sheets has painted into it.
+    if (sampled === 0) return null;
     return paper / sampled >= TILE_PAPER_RATIO;
   };
 
@@ -798,6 +822,8 @@ export function installCanvasTheme(options: CanvasThemeOptions = {}): CanvasThem
       foreignSources.add(canvas);
       return null;
     }
+    const original = readPixels(canvas);
+    if (original !== null) sourceSnapshots.set(canvas, original);
     themed.add(canvas);
     sources.add(canvas);
     // Bridge the cache in place so the blit that follows copies dark pixels.
@@ -934,6 +960,22 @@ function gridBoxOf(canvas: HTMLCanvasElement): HTMLElement | null {
     }
   };
 
+  const refreshStyles = (): void => {
+    const surfaces = new Set<object>([...canvases, ...sources]);
+    for (const surface of surfaces) {
+      const getContext = Reflect.get(surface, "getContext");
+      if (typeof getContext !== "function") continue;
+      let context: unknown;
+      try {
+        context = getContext.call(surface, "2d");
+      } catch {
+        continue;
+      }
+      if (!isRecord(context)) continue;
+      for (const binding of styleBindings) binding.refresh(context);
+    }
+  };
+
   const register = (canvas: HTMLCanvasElement): void => {
     if (canvases.has(canvas)) return;
     adopt(canvas);
@@ -978,6 +1020,7 @@ function gridBoxOf(canvas: HTMLCanvasElement): HTMLElement | null {
       if (disposed) return;
       const changed = applied !== null && applied !== next;
       mode = next;
+      refreshStyles();
       if (next === THEME_MODE.DARK) scan();
       for (const canvas of canvases) {
         if (rendered.get(canvas) === next) continue;
@@ -988,6 +1031,10 @@ function gridBoxOf(canvas: HTMLCanvasElement): HTMLElement | null {
       // keep blitting stale light pixels over the switched canvas.
       for (const source of sources) {
         if (rendered.get(source) === next) continue;
+        const original = sourceSnapshots.get(source);
+        if (original !== undefined && original.width === source.width && original.height === source.height) {
+          writePixels(source, original);
+        }
         applyPixels(source, next, false);
         rendered.set(source, next);
       }
@@ -1001,6 +1048,8 @@ function gridBoxOf(canvas: HTMLCanvasElement): HTMLElement | null {
         for (const timer of repaintTimers) win.clearTimeout(timer);
       }
       repaintTimers.length = 0;
+      mode = THEME_MODE.LIGHT;
+      refreshStyles();
       for (const canvas of canvases) {
         if (rendered.get(canvas) !== THEME_MODE.DARK) continue;
         applyPixels(canvas, THEME_MODE.LIGHT);
@@ -1008,7 +1057,12 @@ function gridBoxOf(canvas: HTMLCanvasElement): HTMLElement | null {
       }
       for (const source of sources) {
         if (rendered.get(source) !== THEME_MODE.DARK) continue;
-        applyPixels(source, THEME_MODE.LIGHT, false);
+        const original = sourceSnapshots.get(source);
+        if (original !== undefined && original.width === source.width && original.height === source.height) {
+          writePixels(source, original);
+        } else {
+          applyPixels(source, THEME_MODE.LIGHT, false);
+        }
         rendered.set(source, THEME_MODE.LIGHT);
       }
       disposed = true;
