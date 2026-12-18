@@ -1,4 +1,4 @@
-import { parseCount } from "./count";
+import { formatCount, parseCount } from "./count";
 import { findRecentContacts } from "./recent-share";
 
 const BUTTON_CLASS = "yoko-douyin-four-actions";
@@ -198,7 +198,7 @@ function styleButton(): void {
   style.textContent = `
     .${BUTTON_CLASS}{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:48px;min-height:52px;padding:0;border:0;border-radius:0;background:transparent;color:#fff;font:inherit;text-shadow:0 1px 4px #000b;cursor:pointer}
     .${BUTTON_CLASS}__icon{display:block;width:28px;height:28px;overflow:visible;filter:drop-shadow(0 1px 2px #0009)}
-    .${BUTTON_CLASS}__count{font-size:12px;line-height:16px;white-space:nowrap}
+    .${BUTTON_CLASS}__count{font-size:14px;line-height:18px;white-space:nowrap}
     .${BUTTON_CLASS}--active{color:#fff;filter:brightness(1.2)}
     .${BUTTON_CLASS}--active .${BUTTON_CLASS}__icon{filter:drop-shadow(0 0 4px #fff)}
     .${BUTTON_CLASS}--partial{color:#ffd76e}
@@ -333,7 +333,7 @@ function updateCount(button: HTMLButtonElement, actions: ActionElements): void {
     .map(countFor);
   const count = counts.length ? Math.min(...counts) : 0;
   const countElement = button.querySelector<HTMLElement>(`.${BUTTON_CLASS}__count`);
-  const formatted = count.toLocaleString("zh-CN");
+  const formatted = formatCount(count);
   if (countElement && countElement.textContent !== formatted) countElement.textContent = formatted;
 }
 
