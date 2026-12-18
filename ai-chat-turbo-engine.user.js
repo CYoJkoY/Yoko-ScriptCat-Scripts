@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.44
+// @version      0.23.45
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -1036,6 +1036,7 @@
        * for. The composer therefore always receives the plain-text flavour.
        */
       pastePlainText: true,
+      bridgeClipboardFilesToDrop: true,
       // Measured on the live composer: a 50,000-character `insertText` stayed,
       // while 50,001 characters was rejected as over the input limit.
       composerTextLimit: 5e4,
@@ -13149,6 +13150,18 @@ ${part}`;
     }
     return false;
   }
+  function readClipboardFiles(clipData) {
+    if (!clipData || typeof clipData !== "object") return [];
+    const carrier = clipData;
+    const files = Array.from(carrier.files ?? []);
+    if (files.length) return files;
+    if (!carrier.items) return [];
+    return Array.from(carrier.items).flatMap((item) => {
+      if (item?.kind !== "file" || typeof item.getAsFile !== "function") return [];
+      const file = item.getAsFile();
+      return file ? [file] : [];
+    });
+  }
   function createVirtualFileUtils(deps) {
     const {
       el,
@@ -13737,7 +13750,16 @@ ${fileItem.content}` : fileItem.content;
       if (!editable) return;
       const clipData = event.clipboardData || readLegacyClipboardData();
       if (!clipData) return;
-      if (clipboardCarriesFiles(clipData)) return;
+      if (clipboardCarriesFiles(clipData)) {
+        if (currentPlatform.bridgeClipboardFilesToDrop === true) {
+          const files = readClipboardFiles(clipData);
+          if (bridgeClipboardFilesToDrop(editable, files)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          }
+        }
+        return;
+      }
       const pastedText = clipData.getData("text/plain");
       if (state.virtualFileEnabled && pastedText && pastedText.length >= VIRTUAL_FILE_THRESHOLD) {
         event.preventDefault();
@@ -13750,6 +13772,56 @@ ${fileItem.content}` : fileItem.content;
       event.preventDefault();
       event.stopImmediatePropagation();
       insertPlainTextAtCaret(editable, pastedText);
+    }
+    function bridgeClipboardFilesToDrop(editable, files) {
+      if (!editable.isConnected || files.length === 0) return false;
+      let transfer;
+      try {
+        transfer = new DataTransfer();
+        for (const file of files) transfer.items.add(file);
+      } catch (error) {
+        reportRecoverableError("bridge Yuanbao clipboard files", error);
+        return false;
+      }
+      if (transfer.files.length !== files.length) return false;
+      let clientX = 0;
+      let clientY = 0;
+      const selection = window.getSelection();
+      const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+      if (range && editable.contains(range.startContainer)) {
+        try {
+          const rect = range.getBoundingClientRect();
+          if (Number.isFinite(rect.left) && Number.isFinite(rect.top)) {
+            clientX = rect.left + rect.width / 2;
+            clientY = rect.top + rect.height / 2;
+          }
+        } catch (error) {
+          reportRecoverableError("locate Yuanbao clipboard drop", error);
+        }
+      } else {
+        const rect = editable.getBoundingClientRect();
+        clientX = rect.left + rect.width / 2;
+        clientY = rect.top + rect.height / 2;
+      }
+      let dropEvent;
+      if (typeof DragEvent === "function") {
+        dropEvent = new DragEvent("drop", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: transfer,
+          clientX,
+          clientY
+        });
+      } else {
+        dropEvent = new Event("drop", { bubbles: true, cancelable: true });
+        Object.defineProperties(dropEvent, {
+          dataTransfer: { value: transfer },
+          clientX: { value: clientX },
+          clientY: { value: clientY }
+        });
+      }
+      editable.dispatchEvent(dropEvent);
+      return true;
     }
     function resolveComposerEditable(node) {
       if (!(node instanceof Element)) return null;
@@ -13810,7 +13882,16 @@ ${fileItem.content}` : fileItem.content;
       if (!PASTE_INPUT_TYPES.has(event.inputType)) return;
       const editable = resolveComposerEditable(event.target);
       if (!editable) return;
-      if (clipboardCarriesFiles(event.dataTransfer)) return;
+      if (clipboardCarriesFiles(event.dataTransfer)) {
+        if (currentPlatform.bridgeClipboardFilesToDrop === true) {
+          const files = readClipboardFiles(event.dataTransfer);
+          if (bridgeClipboardFilesToDrop(editable, files)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          }
+        }
+        return;
+      }
       const pastedText = readInputEventText(event);
       if (state.virtualFileEnabled && pastedText.length >= VIRTUAL_FILE_THRESHOLD) {
         event.preventDefault();
@@ -14954,7 +15035,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.44";
+    const VERSION = "0.23.45";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
