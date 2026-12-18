@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Google Sheets Theme Toggle
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.0.14
-// @description  在 Google 表格（/spreadsheets/d/*）编辑界面右侧工具栏加一个深浅主题切换按钮；深色同时调整界面外壳与表格画布，提亮文字、压暗刺眼的浅色填充，切换工作表时即时着色、浅→深切换时折叠中性及浅色抗锯齿亮噪点（保留色相、不整体反色），并在网格 blit 之前接管与之同源的游离、离屏与暂存格子缓存（含挂在隐藏容器里的画布），按录制的文字色重建文字边缘抗锯齿、避免切换后表格内部残留浅色噪点且文字不发灰、无需手动刷新；同时通过压矮网格容器 1px、轻推滚动与补发 resize 触发 Google 立即整块重绘，保护 drawImage 图片像素（按 3/5/9 参数与变换解析目标矩形）、按角色曲线映射渐变与离屏上下文色标，并保护 save/restore 状态，偏好持久化并跟随系统。
+// @version      1.0.15
+// @description  在 Google 表格（/spreadsheets/d/*）编辑界面右侧工具栏加一个深浅主题切换按钮；深色同时调整界面外壳与表格画布，提亮文字、压暗刺眼的浅色填充，切换工作表时即时着色、浅→深切换时折叠中性及浅色抗锯齿亮噪点（保留色相、不整体反色），并在网格 blit 之前接管与之同源的游离、离屏与暂存格子缓存（含挂在隐藏容器里的画布），每次主题切换都从缓存原始像素重建，避免反复切换造成画面累积劣化；按录制的文字色重建文字边缘抗锯齿、无需手动刷新；同时通过压矮网格容器 1px、轻推滚动与补发 resize 触发 Google 立即整块重绘，保护 drawImage 图片像素（按 3/5/9 参数与变换解析目标矩形）、按角色曲线映射渐变与离屏上下文色标，并保护 save/restore 状态，偏好持久化并跟随系统。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/sheets-theme-toggle.user.js
 // @downloadURL  https://ghfast.top/https://raw.githubusercontent.com/CYoJkoY/Yoko-ScriptCat-Scripts/release/sheets-theme-toggle.user.js
@@ -501,6 +501,11 @@
         assigned.delete(self);
       },
       writeRaw: (self, value) => writeOriginal(self, value),
+      refresh: (self) => {
+        if (!assigned.has(self)) return;
+        const value = assigned.get(self);
+        writeOriginal(self, remap(self, value));
+      },
       restore: () => {
         const current = Object.getOwnPropertyDescriptor(prototype, property);
         if (current === void 0 || current.get !== accessor.get) return;
@@ -570,6 +575,7 @@
     const sources = /* @__PURE__ */ new Set();
     const foreignSources = /* @__PURE__ */ new WeakSet();
     const rendered = /* @__PURE__ */ new WeakMap();
+    const sourceSnapshots = /* @__PURE__ */ new WeakMap();
     const records = /* @__PURE__ */ new WeakMap();
     const imageRects = /* @__PURE__ */ new WeakMap();
     const gridFlags = /* @__PURE__ */ new WeakMap();
@@ -643,6 +649,7 @@
     const stroke = constructor === null ? null : hookStyleProperty(constructor.prototype, "strokeStyle", remap("edge"));
     if (fill !== null) restores.push(fill.restore);
     if (stroke !== null) restores.push(stroke.restore);
+    const styleBindings = [fill, stroke].filter((binding) => binding !== null);
     const offscreenConstructor = resolveContextConstructor([page, scope], "OffscreenCanvasRenderingContext2D");
     if (offscreenConstructor !== null) {
       for (const [property, role] of [
@@ -650,7 +657,10 @@
         ["strokeStyle", "edge"]
       ]) {
         const binding = hookStyleProperty(offscreenConstructor.prototype, property, remap(role));
-        if (binding !== null) restores.push(binding.restore);
+        if (binding !== null) {
+          restores.push(binding.restore);
+          styleBindings.push(binding);
+        }
       }
     }
     const roleForMethod = (method, self, args) => {
@@ -816,6 +826,17 @@
         throw error;
       }
     };
+    const writePixels = (canvas, image) => {
+      const context = canvas.getContext("2d");
+      if (context === null) return false;
+      try {
+        context.putImageData(image, 0, 0);
+        return true;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "SecurityError") return false;
+        throw error;
+      }
+    };
     const recordsFor = (canvas) => {
       const own = records.get(canvas);
       if (own !== void 0 && own.size > 0) return own;
@@ -926,7 +947,7 @@
           paper += 1;
         }
       }
-      if (sampled === 0) return true;
+      if (sampled === 0) return null;
       return paper / sampled >= TILE_PAPER_RATIO;
     };
     const adoptSourceImage = (image) => {
@@ -946,6 +967,8 @@
         foreignSources.add(canvas);
         return null;
       }
+      const original = readPixels(canvas);
+      if (original !== null) sourceSnapshots.set(canvas, original);
       themed.add(canvas);
       sources.add(canvas);
       applyPixels(canvas, mode, false);
@@ -1052,6 +1075,21 @@
         repaintTimers.push(timer);
       }
     };
+    const refreshStyles = () => {
+      const surfaces = /* @__PURE__ */ new Set([...canvases, ...sources]);
+      for (const surface of surfaces) {
+        const getContext = Reflect.get(surface, "getContext");
+        if (typeof getContext !== "function") continue;
+        let context;
+        try {
+          context = getContext.call(surface, "2d");
+        } catch {
+          continue;
+        }
+        if (!isRecord(context)) continue;
+        for (const binding of styleBindings) binding.refresh(context);
+      }
+    };
     const register = (canvas) => {
       if (canvases.has(canvas)) return;
       adopt(canvas);
@@ -1087,6 +1125,7 @@
         if (disposed) return;
         const changed = applied !== null && applied !== next;
         mode = next;
+        refreshStyles();
         if (next === THEME_MODE.DARK) scan();
         for (const canvas of canvases) {
           if (rendered.get(canvas) === next) continue;
@@ -1095,6 +1134,10 @@
         }
         for (const source of sources) {
           if (rendered.get(source) === next) continue;
+          const original = sourceSnapshots.get(source);
+          if (original !== void 0 && original.width === source.width && original.height === source.height) {
+            writePixels(source, original);
+          }
           applyPixels(source, next, false);
           rendered.set(source, next);
         }
@@ -1108,6 +1151,8 @@
           for (const timer of repaintTimers) win.clearTimeout(timer);
         }
         repaintTimers.length = 0;
+        mode = THEME_MODE.LIGHT;
+        refreshStyles();
         for (const canvas of canvases) {
           if (rendered.get(canvas) !== THEME_MODE.DARK) continue;
           applyPixels(canvas, THEME_MODE.LIGHT);
@@ -1115,7 +1160,12 @@
         }
         for (const source of sources) {
           if (rendered.get(source) !== THEME_MODE.DARK) continue;
-          applyPixels(source, THEME_MODE.LIGHT, false);
+          const original = sourceSnapshots.get(source);
+          if (original !== void 0 && original.width === source.width && original.height === source.height) {
+            writePixels(source, original);
+          } else {
+            applyPixels(source, THEME_MODE.LIGHT, false);
+          }
           rendered.set(source, THEME_MODE.LIGHT);
         }
         disposed = true;
