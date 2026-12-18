@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.45
+// @version      0.23.46
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -13784,24 +13784,23 @@ ${fileItem.content}` : fileItem.content;
         return false;
       }
       if (transfer.files.length !== files.length) return false;
-      let clientX = 0;
-      let clientY = 0;
+      const editableRect = editable.getBoundingClientRect();
+      let clientX = editableRect.left + editableRect.width / 2;
+      let clientY = editableRect.top + editableRect.height / 2;
       const selection = window.getSelection();
       const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
       if (range && editable.contains(range.startContainer)) {
         try {
           const rect = range.getBoundingClientRect();
-          if (Number.isFinite(rect.left) && Number.isFinite(rect.top)) {
-            clientX = rect.left + rect.width / 2;
-            clientY = rect.top + rect.height / 2;
+          const rangeX = rect.left + rect.width / 2;
+          const rangeY = rect.top + rect.height / 2;
+          if (Number.isFinite(rangeX) && Number.isFinite(rangeY) && (rect.width > 0 || rect.height > 0) && rangeX >= editableRect.left && rangeX <= editableRect.right && rangeY >= editableRect.top && rangeY <= editableRect.bottom) {
+            clientX = rangeX;
+            clientY = rangeY;
           }
         } catch (error) {
           reportRecoverableError("locate Yuanbao clipboard drop", error);
         }
-      } else {
-        const rect = editable.getBoundingClientRect();
-        clientX = rect.left + rect.width / 2;
-        clientY = rect.top + rect.height / 2;
       }
       let dropEvent;
       if (typeof DragEvent === "function") {
@@ -15035,7 +15034,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.45";
+    const VERSION = "0.23.46";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
