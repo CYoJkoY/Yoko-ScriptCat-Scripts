@@ -448,6 +448,12 @@ describe("style contract", () => {
     expect(button.style.getPropertyValue("color")).toBe("rgb(232, 234, 237)");
   });
 
+  it("animates the grid surface and honors reduced motion", () => {
+    const animation = ruleFor("#waffle-grid-container.yoko-sheets-grid-theme-transition");
+    expect(animation.style.animation).toContain("260ms");
+    expect(buildThemeCss()).toContain("animation-duration: 0ms");
+  });
+
   it("does not apply filters or surface rules to the editor canvas or swatches", () => {
     const css = buildThemeCss();
     expect(css).not.toContain("#docs-editor");
@@ -687,6 +693,54 @@ describe("installSheetsTheme", () => {
       );
     } finally {
       controller.dispose();
+    }
+  });
+
+  it("repaints the grid once the theme transition ends, coalescing rapid switches", () => {
+    vi.useFakeTimers();
+    stubMatchMedia(false);
+    const grid = makeGridCanvas([0, 0, 0, 0]);
+    const container = grid.element.parentElement;
+    if (container === null) throw new Error("Expected the grid container");
+    Object.defineProperty(container, "clientHeight", { value: 600, configurable: true });
+    const setProperty = vi.spyOn(container.style, "setProperty");
+    const controller = installSheetsTheme({ doc: document, scope: globalThis });
+    try {
+      // The switch itself repaints once; the end-of-transition pass must add
+      // exactly one more repaint even though two switches were requested.
+      controller.setMode(THEME_MODE.DARK);
+      controller.setMode(THEME_MODE.LIGHT);
+      const squeezes = (): number =>
+        setProperty.mock.calls.filter(([name, value]) => name === "height" && value === "599px").length;
+      vi.advanceTimersByTime(299);
+      const beforeTransitionEnd = squeezes();
+      vi.advanceTimersByTime(2);
+      expect(squeezes()).toBe(beforeTransitionEnd + 1);
+    } finally {
+      controller.dispose();
+      setProperty.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels the pending end-of-transition repaint on dispose", () => {
+    vi.useFakeTimers();
+    stubMatchMedia(false);
+    const grid = makeGridCanvas([0, 0, 0, 0]);
+    const container = grid.element.parentElement;
+    if (container === null) throw new Error("Expected the grid container");
+    Object.defineProperty(container, "clientHeight", { value: 600, configurable: true });
+    const setProperty = vi.spyOn(container.style, "setProperty");
+    const controller = installSheetsTheme({ doc: document, scope: globalThis });
+    try {
+      controller.setMode(THEME_MODE.DARK);
+      controller.dispose();
+      const calls = setProperty.mock.calls.length;
+      vi.advanceTimersByTime(1000);
+      expect(setProperty.mock.calls.length).toBe(calls);
+    } finally {
+      setProperty.mockRestore();
+      vi.useRealTimers();
     }
   });
 });
@@ -1051,6 +1105,17 @@ describe("canvas theme", () => {
       resize.mockRestore();
     }
     expect(grid.element.isConnected).toBe(true);
+  });
+
+  it("restarts the grid transition when requested and removes it on dispose", () => {
+    const grid = makeGridCanvas([0, 0, 0, 0]);
+    const box = grid.element.parentElement;
+    if (box === null) throw new Error("Expected the grid container");
+    const controller = install(document);
+    controller.animateTransition();
+    expect(box.classList.contains("yoko-sheets-grid-theme-transition")).toBe(true);
+    controller.dispose();
+    expect(box.classList.contains("yoko-sheets-grid-theme-transition")).toBe(false);
   });
 
   it("nudges the grid scroll box so Sheets redraws the canvas on a switch", () => {

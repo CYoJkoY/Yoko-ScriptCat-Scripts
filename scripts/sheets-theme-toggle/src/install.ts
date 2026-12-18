@@ -7,6 +7,9 @@ import { createSystemDarkQuery, resolveThemeMode, toggleThemeMode } from "./core
 import { createThemeButton, updateThemeButton } from "./ui/button";
 import { createThemeMount } from "./ui/mount";
 
+const THEME_TRANSITION_MS = 260;
+const REPAINT_AFTER_TRANSITION_MS = THEME_TRANSITION_MS + 40;
+
 export interface SheetsThemeController {
   /** The mode currently painted, after the system preference was resolved. */
   mode(): ThemeMode;
@@ -41,12 +44,23 @@ export function installSheetsTheme(options: SheetsThemeOptions = {}): SheetsThem
   canvasTheme.setMode(mode);
 
   const button = createThemeButton(doc, mode);
+  let repaintTimer: number | null = null;
   const paint = (next: ThemeMode, persist: boolean): void => {
+    const changed = mode !== next;
     mode = next;
     applyTheme(doc, mode);
     canvasTheme.setMode(mode);
     updateThemeButton(button, mode);
     if (persist) preference.write(mode);
+    if (!changed) return;
+    canvasTheme.animateTransition();
+    const view = doc.defaultView;
+    if (view === null) return;
+    if (repaintTimer !== null) view.clearTimeout(repaintTimer);
+    repaintTimer = view.setTimeout(() => {
+      repaintTimer = null;
+      canvasTheme.repaint();
+    }, REPAINT_AFTER_TRANSITION_MS);
   };
 
   const onClick = (): void => paint(toggleThemeMode(mode), true);
@@ -82,6 +96,8 @@ export function installSheetsTheme(options: SheetsThemeOptions = {}): SheetsThem
       unsubscribe();
       mount.dispose();
       button.remove();
+      if (repaintTimer !== null) doc.defaultView?.clearTimeout(repaintTimer);
+      repaintTimer = null;
       canvasTheme.dispose();
       releaseTheme(doc);
       removeThemeStyle(doc);
