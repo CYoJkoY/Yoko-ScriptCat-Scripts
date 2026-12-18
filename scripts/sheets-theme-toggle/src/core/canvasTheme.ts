@@ -787,9 +787,9 @@ export function installCanvasTheme(options: CanvasThemeOptions = {}): CanvasThem
         paper += 1;
       }
     }
-    // An empty render buffer has no pixels to theme yet; leave it eligible for
-    // another verdict once Sheets has painted into it.
-    if (sampled === 0) return null;
+    // Empty transparent buffers are Sheets render caches too. Adopt them before
+    // their first paint so subsequent drawing is themed at the source.
+    if (sampled === 0) return true;
     return paper / sampled >= TILE_PAPER_RATIO;
   };
 
@@ -823,7 +823,14 @@ export function installCanvasTheme(options: CanvasThemeOptions = {}): CanvasThem
       return null;
     }
     const original = readPixels(canvas);
-    if (original !== null) sourceSnapshots.set(canvas, original);
+    if (original !== null) {
+      for (let index = 3; index < original.data.length; index += 4) {
+        if ((original.data[index] ?? 0) !== 0) {
+          sourceSnapshots.set(canvas, original);
+          break;
+        }
+      }
+    }
     themed.add(canvas);
     sources.add(canvas);
     // Bridge the cache in place so the blit that follows copies dark pixels.
