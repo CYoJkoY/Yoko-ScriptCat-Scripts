@@ -109,6 +109,8 @@ export interface CanvasThemeOptions {
 
 export interface CanvasThemeController {
   setMode(mode: ThemeMode): void;
+  animateTransition(): void;
+  repaint(): void;
   dispose(): void;
 }
 
@@ -1075,6 +1077,22 @@ function gridBoxOf(canvas: HTMLCanvasElement): HTMLElement | null {
       applied = next;
       if (changed) requestRepaint(doc.defaultView);
     },
+    animateTransition: () => {
+      if (disposed) return;
+      const boxes = new Set<HTMLElement>();
+      for (const canvas of canvases) {
+        const box = gridBoxOf(canvas);
+        if (box !== null) boxes.add(box);
+      }
+      for (const box of boxes) {
+        box.classList.remove("yoko-sheets-grid-theme-transition");
+        void box.offsetWidth;
+        box.classList.add("yoko-sheets-grid-theme-transition");
+      }
+    },
+    repaint: () => {
+      if (!disposed) requestRepaint(doc.defaultView);
+    },
     dispose: () => {
       if (disposed) return;
       const win = doc.defaultView;
@@ -1085,6 +1103,7 @@ function gridBoxOf(canvas: HTMLCanvasElement): HTMLElement | null {
       mode = THEME_MODE.LIGHT;
       refreshStyles();
       for (const canvas of canvases) {
+        gridBoxOf(canvas)?.classList.remove("yoko-sheets-grid-theme-transition");
         if (rendered.get(canvas) !== THEME_MODE.DARK) continue;
         applyPixels(canvas, THEME_MODE.LIGHT);
         rendered.set(canvas, THEME_MODE.LIGHT);

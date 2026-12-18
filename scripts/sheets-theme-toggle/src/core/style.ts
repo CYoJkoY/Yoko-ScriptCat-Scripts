@@ -17,6 +17,7 @@ const TEXT_DARK = "#e8eaed";
 const TEXT_ACCENT_DARK = "#8ab4f8";
 const TEXT_MUTED_DARK = "#9aa0a6";
 const BORDER_DARK = "#5f6368";
+const THEME_TRANSITION_MS = 260;
 
 /** The colour Google paints its toolbar glyphs with in the light theme. */
 const ICON_LIGHT = "#444746";
@@ -132,6 +133,25 @@ export function buildThemeCss(): string {
       `color: ${TEXT_DARK}`,
       `border-color: ${BORDER_DARK}`,
     ]),
+    "",
+    ["#docs-chrome", "#grid-bottom-bar", ".goog-menu"].join(",\n") + " {",
+    `  transition: background-color ${THEME_TRANSITION_MS}ms ease, color ${THEME_TRANSITION_MS}ms ease, border-color ${THEME_TRANSITION_MS}ms ease;`,
+    "}",
+    "",
+    "#waffle-grid-container.yoko-sheets-grid-theme-transition {",
+    `  animation: yoko-sheets-grid-theme-transition ${THEME_TRANSITION_MS}ms ease-out;`,
+    "}",
+    "@keyframes yoko-sheets-grid-theme-transition {",
+    "  from { opacity: 0.985; }",
+    "  to { opacity: 1; }",
+    "}",
+    "",
+    "@media (prefers-reduced-motion: reduce) {",
+    "  #docs-chrome, #grid-bottom-bar, .goog-menu, #waffle-grid-container.yoko-sheets-grid-theme-transition {",
+    "    transition-duration: 0ms;",
+    "    animation-duration: 0ms;",
+    "  }",
+    "}",
     "",
     // The name box and the formula input do not inherit colour from the bar.
     darkRule(["#formula-bar", "#t-name-box", "#t-formula-bar-input"], [
