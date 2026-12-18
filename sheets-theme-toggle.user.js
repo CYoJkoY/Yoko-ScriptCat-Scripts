@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Google Sheets Theme Toggle
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.0.17
-// @description  在 Google 表格（/spreadsheets/d/*）编辑界面右侧工具栏加一个深浅主题切换按钮；深色同时调整界面外壳与表格画布，提亮文字、压暗刺眼的浅色填充，切换工作表时即时着色、浅→深切换时折叠中性及浅色抗锯齿亮噪点（保留色相、不整体反色），并在网格 blit 之前接管与之同源的游离、离屏与暂存格子缓存（含空白透明缓存及挂在隐藏容器里的画布），每次主题切换都从缓存原始像素重建，避免反复切换造成画面累积劣化；按录制的文字色重建文字边缘抗锯齿；主题生效时窗口重新获得焦点或页面恢复可见，会再次触发网格重绘；同时通过压矮网格容器 1px、轻推滚动与补发 resize 触发 Google 立即整块重绘，保护 drawImage 图片像素（按 3/5/9 参数与变换解析目标矩形）、按角色曲线映射渐变与离屏上下文色标，并保护 save/restore 状态，偏好持久化并跟随系统。
+// @version      1.0.18
+// @description  在 Google 表格（/spreadsheets/d/*）编辑界面右侧工具栏加一个深浅主题切换按钮；深色同时调整界面外壳与表格画布，提亮文字、压暗刺眼的浅色填充，切换工作表时即时着色、浅→深切换时折叠中性及浅色抗锯齿亮噪点（保留色相、不整体反色），并在网格 blit 之前接管与之同源的游离、离屏与暂存格子缓存（含空白透明缓存及挂在隐藏容器里的画布），每次主题切换都从缓存原始像素重建，避免反复切换造成画面累积劣化；按录制的文字色重建文字边缘抗锯齿；切换时外壳与网格做一次短过渡，过渡结束后再强制网格重绘一次，主题生效时窗口重新获得焦点或页面恢复可见也会重绘；同时通过压矮网格容器 1px、轻推滚动与补发 resize 触发 Google 立即整块重绘，保护 drawImage 图片像素（按 3/5/9 参数与变换解析目标矩形）、按角色曲线映射渐变与离屏上下文色标，并保护 save/restore 状态，偏好持久化并跟随系统。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/sheets-theme-toggle.user.js
 // @downloadURL  https://ghfast.top/https://raw.githubusercontent.com/CYoJkoY/Yoko-ScriptCat-Scripts/release/sheets-theme-toggle.user.js
@@ -1171,6 +1171,22 @@
         applied = next;
         if (changed) requestRepaint(doc.defaultView);
       },
+      animateTransition: () => {
+        if (disposed) return;
+        const boxes = /* @__PURE__ */ new Set();
+        for (const canvas of canvases) {
+          const box = gridBoxOf(canvas);
+          if (box !== null) boxes.add(box);
+        }
+        for (const box of boxes) {
+          box.classList.remove("yoko-sheets-grid-theme-transition");
+          void box.offsetWidth;
+          box.classList.add("yoko-sheets-grid-theme-transition");
+        }
+      },
+      repaint: () => {
+        if (!disposed) requestRepaint(doc.defaultView);
+      },
       dispose: () => {
         if (disposed) return;
         const win = doc.defaultView;
@@ -1181,6 +1197,7 @@
         mode = THEME_MODE.LIGHT;
         refreshStyles();
         for (const canvas of canvases) {
+          gridBoxOf(canvas)?.classList.remove("yoko-sheets-grid-theme-transition");
           if (rendered.get(canvas) !== THEME_MODE.DARK) continue;
           applyPixels(canvas, THEME_MODE.LIGHT);
           rendered.set(canvas, THEME_MODE.LIGHT);
@@ -1425,6 +1442,7 @@
   var TEXT_ACCENT_DARK = "#8ab4f8";
   var TEXT_MUTED_DARK = "#9aa0a6";
   var BORDER_DARK = "#5f6368";
+  var THEME_TRANSITION_MS = 260;
   var ICON_LIGHT = "#444746";
   var HOVER_OVERLAY_LIGHT = "rgba(68, 71, 70, 0.08)";
   var ACTIVE_OVERLAY_LIGHT = "rgba(68, 71, 70, 0.16)";
@@ -1510,6 +1528,25 @@
         `color: ${TEXT_DARK}`,
         `border-color: ${BORDER_DARK}`
       ]),
+      "",
+      ["#docs-chrome", "#grid-bottom-bar", ".goog-menu"].join(",\n") + " {",
+      `  transition: background-color ${THEME_TRANSITION_MS}ms ease, color ${THEME_TRANSITION_MS}ms ease, border-color ${THEME_TRANSITION_MS}ms ease;`,
+      "}",
+      "",
+      "#waffle-grid-container.yoko-sheets-grid-theme-transition {",
+      `  animation: yoko-sheets-grid-theme-transition ${THEME_TRANSITION_MS}ms ease-out;`,
+      "}",
+      "@keyframes yoko-sheets-grid-theme-transition {",
+      "  from { opacity: 0.985; }",
+      "  to { opacity: 1; }",
+      "}",
+      "",
+      "@media (prefers-reduced-motion: reduce) {",
+      "  #docs-chrome, #grid-bottom-bar, .goog-menu, #waffle-grid-container.yoko-sheets-grid-theme-transition {",
+      "    transition-duration: 0ms;",
+      "    animation-duration: 0ms;",
+      "  }",
+      "}",
       "",
       // The name box and the formula input do not inherit colour from the bar.
       darkRule(["#formula-bar", "#t-name-box", "#t-formula-bar-input"], [
@@ -1797,6 +1834,8 @@
   }
 
   // scripts/sheets-theme-toggle/src/install.ts
+  var THEME_TRANSITION_MS2 = 260;
+  var REPAINT_AFTER_TRANSITION_MS = THEME_TRANSITION_MS2 + 40;
   function installSheetsTheme(options = {}) {
     const doc = options.doc ?? document;
     const preference = createThemePreference(options.scope ?? globalThis);
@@ -1807,12 +1846,23 @@
     const canvasTheme = installCanvasTheme({ doc, ...options.scope === void 0 ? {} : { scope: options.scope } });
     canvasTheme.setMode(mode);
     const button = createThemeButton(doc, mode);
+    let repaintTimer = null;
     const paint = (next, persist) => {
+      const changed = mode !== next;
       mode = next;
       applyTheme(doc, mode);
       canvasTheme.setMode(mode);
       updateThemeButton(button, mode);
       if (persist) preference.write(mode);
+      if (!changed) return;
+      canvasTheme.animateTransition();
+      const view = doc.defaultView;
+      if (view === null) return;
+      if (repaintTimer !== null) view.clearTimeout(repaintTimer);
+      repaintTimer = view.setTimeout(() => {
+        repaintTimer = null;
+        canvasTheme.repaint();
+      }, REPAINT_AFTER_TRANSITION_MS);
     };
     const onClick = () => paint(toggleThemeMode(mode), true);
     button.addEventListener("click", onClick);
@@ -1838,6 +1888,8 @@
         unsubscribe();
         mount.dispose();
         button.remove();
+        if (repaintTimer !== null) doc.defaultView?.clearTimeout(repaintTimer);
+        repaintTimer = null;
         canvasTheme.dispose();
         releaseTheme(doc);
         removeThemeStyle(doc);
