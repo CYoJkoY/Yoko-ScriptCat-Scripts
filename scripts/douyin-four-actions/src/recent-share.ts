@@ -23,7 +23,11 @@ function contactLabel(element: HTMLElement): string {
 export function findRecentContacts(root: ParentNode, limit = 6): RecentContact[] {
   const contacts: RecentContact[] = [];
   const seen = new Set<string>();
-  for (const element of root.querySelectorAll<HTMLElement>(CONTACT_SELECTOR)) {
+  const sharePanel = root instanceof Document
+    ? root.querySelector<HTMLElement>('[data-e2e="video-share-container"]')
+    : root;
+  if (!sharePanel) return contacts;
+  for (const element of sharePanel.querySelectorAll<HTMLElement>(CONTACT_SELECTOR)) {
     if (element.closest("[data-yoko-recent-friends]")) continue;
     const hasAvatar = element.querySelector("img,[class*='avatar'],[class*='Avatar']") !== null;
     if (!hasAvatar) continue;
