@@ -12,6 +12,7 @@ My current collection of ScriptCat scripts is solely for quick searching and dev
 | QQ Mail Theme Toggle | [qq-mail-theme-toggle.user.js](https://github.com/CYoJkoY/Yoko-ScriptCat-Scripts/blob/release/qq-mail-theme-toggle.user.js) | [docs/qq-mail-theme-toggle.md](docs/qq-mail-theme-toggle.md) |
 | HeyBox Up | [heybox-up.user.js](https://github.com/CYoJkoY/Yoko-ScriptCat-Scripts/blob/release/heybox-up.user.js) | [docs/heybox-up.md](docs/heybox-up.md) |
 | Web Fullscreen Button | [web-fullscreen.user.js](https://github.com/CYoJkoY/Yoko-ScriptCat-Scripts/blob/release/web-fullscreen.user.js) | [docs/web-fullscreen.md](docs/web-fullscreen.md) |
+| Douyin Four Actions | [douyin-four-actions.user.js](https://github.com/CYoJkoY/Yoko-ScriptCat-Scripts/blob/release/douyin-four-actions.user.js) | [docs/douyin-four-actions.md](docs/douyin-four-actions.md) |
 
 Every script installs from a single self-contained `dist/<script-id>.user.js` file. Source lives under `scripts/` and is written in native TypeScript; there is no runtime framework and no external module loading.
 
