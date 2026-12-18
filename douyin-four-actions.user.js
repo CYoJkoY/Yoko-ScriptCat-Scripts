@@ -29,6 +29,16 @@
     if (normalized.endsWith("m")) return Math.round(amount * 1e6);
     return amount;
   }
+  function formatCount(count) {
+    const value = Math.max(0, Math.round(count));
+    const compact = (unitValue, unit) => {
+      const rounded = (unitValue + Number.EPSILON).toFixed(1).replace(/\.0$/, "");
+      return `${rounded}${unit}`;
+    };
+    if (value >= 1e8) return compact(value / 1e8, "亿");
+    if (value >= 1e4) return compact(value / 1e4, "万");
+    return String(value);
+  }
 
   // scripts/douyin-four-actions/src/recent-share.ts
   var SKIP_LABEL = /^(更多|展开|收起|取消|关闭|搜索|全部|返回|发送|分享|完成|上一步)$/;
@@ -233,7 +243,7 @@
     style.textContent = `
     .${BUTTON_CLASS}{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:48px;min-height:52px;padding:0;border:0;border-radius:0;background:transparent;color:#fff;font:inherit;text-shadow:0 1px 4px #000b;cursor:pointer}
     .${BUTTON_CLASS}__icon{display:block;width:28px;height:28px;overflow:visible;filter:drop-shadow(0 1px 2px #0009)}
-    .${BUTTON_CLASS}__count{font-size:12px;line-height:16px;white-space:nowrap}
+    .${BUTTON_CLASS}__count{font-size:14px;line-height:18px;white-space:nowrap}
     .${BUTTON_CLASS}--active{color:#fff;filter:brightness(1.2)}
     .${BUTTON_CLASS}--active .${BUTTON_CLASS}__icon{filter:drop-shadow(0 0 4px #fff)}
     .${BUTTON_CLASS}--partial{color:#ffd76e}
@@ -360,7 +370,7 @@
     const counts = actionNames.map((action) => actions[action]).filter((element) => element !== void 0).map(countFor);
     const count = counts.length ? Math.min(...counts) : 0;
     const countElement = button.querySelector(`.${BUTTON_CLASS}__count`);
-    const formatted = count.toLocaleString("zh-CN");
+    const formatted = formatCount(count);
     if (countElement && countElement.textContent !== formatted) countElement.textContent = formatted;
   }
   function installFor(actions) {
