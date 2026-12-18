@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Google Sheets Theme Toggle
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.0.16
-// @description  在 Google 表格（/spreadsheets/d/*）编辑界面右侧工具栏加一个深浅主题切换按钮；深色同时调整界面外壳与表格画布，提亮文字、压暗刺眼的浅色填充，切换工作表时即时着色、浅→深切换时折叠中性及浅色抗锯齿亮噪点（保留色相、不整体反色），并在网格 blit 之前接管与之同源的游离、离屏与暂存格子缓存（含空白透明缓存及挂在隐藏容器里的画布），每次主题切换都从缓存原始像素重建，避免反复切换造成画面累积劣化；按录制的文字色重建文字边缘抗锯齿、无需手动刷新；同时通过压矮网格容器 1px、轻推滚动与补发 resize 触发 Google 立即整块重绘，保护 drawImage 图片像素（按 3/5/9 参数与变换解析目标矩形）、按角色曲线映射渐变与离屏上下文色标，并保护 save/restore 状态，偏好持久化并跟随系统。
+// @version      1.0.17
+// @description  在 Google 表格（/spreadsheets/d/*）编辑界面右侧工具栏加一个深浅主题切换按钮；深色同时调整界面外壳与表格画布，提亮文字、压暗刺眼的浅色填充，切换工作表时即时着色、浅→深切换时折叠中性及浅色抗锯齿亮噪点（保留色相、不整体反色），并在网格 blit 之前接管与之同源的游离、离屏与暂存格子缓存（含空白透明缓存及挂在隐藏容器里的画布），每次主题切换都从缓存原始像素重建，避免反复切换造成画面累积劣化；按录制的文字色重建文字边缘抗锯齿；主题生效时窗口重新获得焦点或页面恢复可见，会再次触发网格重绘；同时通过压矮网格容器 1px、轻推滚动与补发 resize 触发 Google 立即整块重绘，保护 drawImage 图片像素（按 3/5/9 参数与变换解析目标矩形）、按角色曲线映射渐变与离屏上下文色标，并保护 save/restore 状态，偏好持久化并跟随系统。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/sheets-theme-toggle.user.js
 // @downloadURL  https://ghfast.top/https://raw.githubusercontent.com/CYoJkoY/Yoko-ScriptCat-Scripts/release/sheets-theme-toggle.user.js
@@ -995,7 +995,7 @@
       if (box === null || !("style" in box)) return null;
       return box;
     }
-    const nudgeScroll = (host, view) => {
+    const nudgeScroll = (host, view2) => {
       const top = host.scrollTop;
       const left = host.scrollLeft;
       const down = host.scrollHeight > host.clientHeight + REPAINT_NUDGE_PX;
@@ -1015,13 +1015,13 @@
       } catch {
         return;
       }
-      if (view !== null && typeof view.requestAnimationFrame === "function") {
-        view.requestAnimationFrame(restore);
+      if (view2 !== null && typeof view2.requestAnimationFrame === "function") {
+        view2.requestAnimationFrame(restore);
         return;
       }
       restore();
     };
-    const squeezeLayout = (box, view) => {
+    const squeezeLayout = (box, view2) => {
       const height = box.clientHeight;
       if (height <= 2) return;
       const previous = box.style.getPropertyValue("height");
@@ -1038,43 +1038,43 @@
       } catch {
         return;
       }
-      if (view === null || typeof view.requestAnimationFrame !== "function") {
+      if (view2 === null || typeof view2.requestAnimationFrame !== "function") {
         restore();
         return;
       }
-      view.requestAnimationFrame(() => {
-        view.requestAnimationFrame(restore);
+      view2.requestAnimationFrame(() => {
+        view2.requestAnimationFrame(restore);
       });
     };
-    const requestRepaint = (view) => {
-      if (view === null) return;
+    const requestRepaint = (view2) => {
+      if (view2 === null) return;
       for (const canvas of canvases) {
         if (!canvas.isConnected) continue;
         const box = gridBoxOf(canvas);
-        if (box !== null) squeezeLayout(box, view);
+        if (box !== null) squeezeLayout(box, view2);
         let host = null;
         for (let node = canvas.parentElement; node !== null && host === null; node = node.parentElement) {
           host = scrollBoxOf(node);
         }
         if (host !== null) {
-          nudgeScroll(host, view);
+          nudgeScroll(host, view2);
           break;
         }
         if (box !== null) break;
       }
       const ping = () => {
         try {
-          view.dispatchEvent(new Event("resize"));
+          view2.dispatchEvent(new Event("resize"));
         } catch {
         }
       };
       ping();
-      if (typeof view.requestAnimationFrame === "function") {
-        view.requestAnimationFrame(ping);
+      if (typeof view2.requestAnimationFrame === "function") {
+        view2.requestAnimationFrame(ping);
       }
-      if (typeof view.setTimeout !== "function") return;
+      if (typeof view2.setTimeout !== "function") return;
       for (const delay of [REPAINT_RETRY_MS, REPAINT_LATE_MS]) {
-        const timer = view.setTimeout(() => {
+        const timer = view2.setTimeout(() => {
           const index = repaintTimers.indexOf(timer);
           if (index !== -1) repaintTimers.splice(index, 1);
           ping();
@@ -1082,6 +1082,26 @@
         repaintTimers.push(timer);
       }
     };
+    let activationRepaintQueued = false;
+    const repaintAfterActivation = () => {
+      const view2 = doc.defaultView;
+      if (disposed || activationRepaintQueued || mode !== THEME_MODE.DARK || applied !== THEME_MODE.DARK || view2 === null) {
+        return;
+      }
+      activationRepaintQueued = true;
+      const repaint = () => {
+        activationRepaintQueued = false;
+        if (!disposed && mode === THEME_MODE.DARK && applied === THEME_MODE.DARK) requestRepaint(view2);
+      };
+      if (typeof view2.requestAnimationFrame === "function") view2.requestAnimationFrame(repaint);
+      else view2.setTimeout(repaint, 0);
+    };
+    const onVisibilityChange = () => {
+      if (doc.visibilityState === "visible") repaintAfterActivation();
+    };
+    const view = doc.defaultView;
+    view?.addEventListener("focus", repaintAfterActivation);
+    doc.addEventListener("visibilitychange", onVisibilityChange);
     const refreshStyles = () => {
       const surfaces = /* @__PURE__ */ new Set([...canvases, ...sources]);
       for (const surface of surfaces) {
@@ -1177,6 +1197,8 @@
         }
         disposed = true;
         observer?.disconnect();
+        view?.removeEventListener("focus", repaintAfterActivation);
+        doc.removeEventListener("visibilitychange", onVisibilityChange);
         for (const restore of restores) restore();
         canvases.clear();
         sources.clear();
