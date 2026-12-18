@@ -696,50 +696,39 @@ describe("installSheetsTheme", () => {
     }
   });
 
-  it("repaints the grid once the theme transition ends, coalescing rapid switches", () => {
+  it("reloads the page once the theme transition ends, coalescing rapid switches", () => {
     vi.useFakeTimers();
     stubMatchMedia(false);
-    const grid = makeGridCanvas([0, 0, 0, 0]);
-    const container = grid.element.parentElement;
-    if (container === null) throw new Error("Expected the grid container");
-    Object.defineProperty(container, "clientHeight", { value: 600, configurable: true });
-    const setProperty = vi.spyOn(container.style, "setProperty");
+    const reload = vi.fn();
+    vi.spyOn(window, "location", "get").mockReturnValue({ reload } as unknown as Location);
     const controller = installSheetsTheme({ doc: document, scope: globalThis });
     try {
-      // The switch itself repaints once; the end-of-transition pass must add
-      // exactly one more repaint even though two switches were requested.
       controller.setMode(THEME_MODE.DARK);
       controller.setMode(THEME_MODE.LIGHT);
-      const squeezes = (): number =>
-        setProperty.mock.calls.filter(([name, value]) => name === "height" && value === "599px").length;
       vi.advanceTimersByTime(299);
-      const beforeTransitionEnd = squeezes();
+      expect(reload).not.toHaveBeenCalled();
       vi.advanceTimersByTime(2);
-      expect(squeezes()).toBe(beforeTransitionEnd + 1);
+      expect(reload).toHaveBeenCalledTimes(1);
     } finally {
       controller.dispose();
-      setProperty.mockRestore();
+      vi.restoreAllMocks();
       vi.useRealTimers();
     }
   });
 
-  it("cancels the pending end-of-transition repaint on dispose", () => {
+  it("cancels the pending end-of-transition reload on dispose", () => {
     vi.useFakeTimers();
     stubMatchMedia(false);
-    const grid = makeGridCanvas([0, 0, 0, 0]);
-    const container = grid.element.parentElement;
-    if (container === null) throw new Error("Expected the grid container");
-    Object.defineProperty(container, "clientHeight", { value: 600, configurable: true });
-    const setProperty = vi.spyOn(container.style, "setProperty");
+    const reload = vi.fn();
+    vi.spyOn(window, "location", "get").mockReturnValue({ reload } as unknown as Location);
     const controller = installSheetsTheme({ doc: document, scope: globalThis });
     try {
       controller.setMode(THEME_MODE.DARK);
       controller.dispose();
-      const calls = setProperty.mock.calls.length;
       vi.advanceTimersByTime(1000);
-      expect(setProperty.mock.calls.length).toBe(calls);
+      expect(reload).not.toHaveBeenCalled();
     } finally {
-      setProperty.mockRestore();
+      vi.restoreAllMocks();
       vi.useRealTimers();
     }
   });

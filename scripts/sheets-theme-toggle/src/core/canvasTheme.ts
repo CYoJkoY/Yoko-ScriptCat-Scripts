@@ -110,7 +110,6 @@ export interface CanvasThemeOptions {
 export interface CanvasThemeController {
   setMode(mode: ThemeMode): void;
   animateTransition(): void;
-  repaint(): void;
   dispose(): void;
 }
 
@@ -1089,9 +1088,6 @@ function gridBoxOf(canvas: HTMLCanvasElement): HTMLElement | null {
         void box.offsetWidth;
         box.classList.add("yoko-sheets-grid-theme-transition");
       }
-    },
-    repaint: () => {
-      if (!disposed) requestRepaint(doc.defaultView);
     },
     dispose: () => {
       if (disposed) return;
