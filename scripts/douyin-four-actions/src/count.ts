@@ -12,3 +12,15 @@ export function parseCount(text: string): number | null {
   if (normalized.endsWith("m")) return Math.round(amount * 1_000_000);
   return amount;
 }
+
+/** Douyin's compact count style: no separators, and 万/亿 with one decimal. */
+export function formatCount(count: number): string {
+  const value = Math.max(0, Math.round(count));
+  const compact = (unitValue: number, unit: string): string => {
+    const rounded = (unitValue + Number.EPSILON).toFixed(1).replace(/\.0$/, "");
+    return `${rounded}${unit}`;
+  };
+  if (value >= 100_000_000) return compact(value / 100_000_000, "亿");
+  if (value >= 10_000) return compact(value / 10_000, "万");
+  return String(value);
+}

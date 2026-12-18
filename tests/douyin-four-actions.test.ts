@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it } from "vitest";
-import { parseCount } from "../scripts/douyin-four-actions/src/count";
+import { formatCount, parseCount } from "../scripts/douyin-four-actions/src/count";
 import { findActions, installFor } from "../scripts/douyin-four-actions/src/index";
 import { findRecentContacts } from "../scripts/douyin-four-actions/src/recent-share";
 
@@ -18,6 +18,16 @@ describe("Douyin action count parsing", () => {
 
   it("returns null when no count is present", () => {
     expect(parseCount("分享")).toBeNull();
+  });
+
+  it.each([
+    [4236, "4236"],
+    [129_000, "12.9万"],
+    [753_000, "75.3万"],
+    [100_000, "10万"],
+    [150_000_000, "1.5亿"],
+  ])("formats %d like Douyin's compact count: %s", (input, expected) => {
+    expect(formatCount(input)).toBe(expected);
   });
 });
 
