@@ -967,6 +967,33 @@ function gridBoxOf(canvas: HTMLCanvasElement): HTMLElement | null {
     }
   };
 
+  let activationRepaintQueued = false;
+  const repaintAfterActivation = (): void => {
+    const view = doc.defaultView;
+    if (
+      disposed ||
+      activationRepaintQueued ||
+      mode !== THEME_MODE.DARK ||
+      applied !== THEME_MODE.DARK ||
+      view === null
+    ) {
+      return;
+    }
+    activationRepaintQueued = true;
+    const repaint = (): void => {
+      activationRepaintQueued = false;
+      if (!disposed && mode === THEME_MODE.DARK && applied === THEME_MODE.DARK) requestRepaint(view);
+    };
+    if (typeof view.requestAnimationFrame === "function") view.requestAnimationFrame(repaint);
+    else view.setTimeout(repaint, 0);
+  };
+  const onVisibilityChange = (): void => {
+    if (doc.visibilityState === "visible") repaintAfterActivation();
+  };
+  const view = doc.defaultView;
+  view?.addEventListener("focus", repaintAfterActivation);
+  doc.addEventListener("visibilitychange", onVisibilityChange);
+
   const refreshStyles = (): void => {
     const surfaces = new Set<object>([...canvases, ...sources]);
     for (const surface of surfaces) {
@@ -1074,6 +1101,8 @@ function gridBoxOf(canvas: HTMLCanvasElement): HTMLElement | null {
       }
       disposed = true;
       observer?.disconnect();
+      view?.removeEventListener("focus", repaintAfterActivation);
+      doc.removeEventListener("visibilitychange", onVisibilityChange);
       for (const restore of restores) restore();
       canvases.clear();
       sources.clear();
