@@ -24,7 +24,7 @@ describe("Douyin action count parsing", () => {
 describe("recent share friends", () => {
   it("lists avatar contacts in display order and skips the overflow control", () => {
     document.body.innerHTML = `
-      <div class="share-list">
+      <div data-e2e="video-share-container" class="share-list">
         <button><img alt="小明"><span>小明</span></button>
         <button>更多</button>
         <button><img alt="小红"><span>小红</span></button>
@@ -33,6 +33,14 @@ describe("recent share friends", () => {
     `;
     const contacts = findRecentContacts(document, 6);
     expect(contacts.map((contact) => contact.key)).toEqual(["小明", "小红"]);
+  });
+
+  it("does not mistake unrelated page avatars for share recipients", () => {
+    document.body.innerHTML = `
+      <button><img alt="作者"></button>
+      <div data-e2e="video-share-container"><button>复制链接</button></div>
+    `;
+    expect(findRecentContacts(document, 6)).toEqual([]);
   });
 });
 
@@ -76,5 +84,36 @@ describe("Douyin action bar integration", () => {
     expect(button?.nextElementSibling).toBe(likeWrapper);
     expect(likeWrapper?.contains(button)).toBe(false);
     expect(button?.querySelector(".yoko-douyin-four-actions__count")?.textContent).toBe("400");
+    expect(button?.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 28 28");
+    expect(button?.querySelector("svg path")?.getAttribute("d")).not.toContain("M12 21");
+  });
+
+  it("uses the active video's bar instead of a stale hidden bar", () => {
+    document.body.innerHTML = `
+      <div aria-hidden="true"><div class="old-bar"><div tabindex="0"><div data-e2e="video-player-digg">9</div></div></div></div>
+      <div data-e2e="feed-active-video"><div class="current-bar">
+        <div tabindex="0"><div data-e2e="video-player-digg">2</div></div>
+        <div data-e2e="video-player-collect">2</div><div data-e2e="video-player-share">2</div>
+      </div></div>
+    `;
+    expect(findActions(document)?.like.textContent).toBe("2");
+  });
+
+  it("reinstalls the control when navigation replaces the video action bar", async () => {
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video"><div class="old-bar">
+        <div tabindex="0"><div data-e2e="video-player-digg">2</div></div>
+        <div data-e2e="video-player-collect">2</div><div data-e2e="video-player-share">2</div>
+      </div></div>
+    `;
+    installFor(findActions(document)!);
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video"><div class="new-bar">
+        <div tabindex="0"><div data-e2e="video-player-digg">3</div></div>
+        <div data-e2e="video-player-collect">3</div><div data-e2e="video-player-share">3</div>
+      </div></div>
+    `;
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    expect(document.querySelector(".new-bar .yoko-douyin-four-actions")).not.toBeNull();
   });
 });
