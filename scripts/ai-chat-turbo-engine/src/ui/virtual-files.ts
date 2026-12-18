@@ -96,10 +96,7 @@ const PASTE_INPUT_TYPES = new Set([
 ]);
 
 /**
- * True when the clipboard carries an image or a file of its own. Taking such a
- * paste over only wins the text flavours and drops the attachment: Yuanbao then
- * shows no thumbnail and no message, because the host never saw the file. The
- * file-carrying payload therefore always stays with the platform's upload flow.
+ * True when the clipboard carries an image or a file of its own.
  */
 function clipboardCarriesFiles(clipData: unknown): boolean {
   if (!clipData || typeof clipData !== "object") return false;
@@ -128,6 +125,25 @@ function clipboardCarriesFiles(clipData: unknown): boolean {
   }
 
   return false;
+}
+
+function readClipboardFiles(clipData: unknown): File[] {
+  if (!clipData || typeof clipData !== "object") return [];
+  const carrier = clipData as {
+    readonly files?: ArrayLike<File> | null;
+    readonly items?: ArrayLike<{
+      readonly kind?: string;
+      getAsFile?: () => File | null;
+    } | null> | null;
+  };
+  const files = Array.from(carrier.files ?? []);
+  if (files.length) return files;
+  if (!carrier.items) return [];
+  return Array.from(carrier.items).flatMap((item) => {
+    if (item?.kind !== "file" || typeof item.getAsFile !== "function") return [];
+    const file = item.getAsFile();
+    return file ? [file] : [];
+  });
 }
 
 export function createVirtualFileUtils(
@@ -916,9 +932,16 @@ export function createVirtualFileUtils(
     const clipData = event.clipboardData || readLegacyClipboardData();
     if (!clipData) return;
 
-    // An image or file paste is the host's upload flow, not composer text: it
-    // is left untouched even when the clipboard also carries a text flavour.
-    if (clipboardCarriesFiles(clipData)) return;
+    if (clipboardCarriesFiles(clipData)) {
+      if (currentPlatform.bridgeClipboardFilesToDrop === true) {
+        const files = readClipboardFiles(clipData);
+        if (bridgeClipboardFilesToDrop(editable, files)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+      }
+      return;
+    }
 
     const pastedText = clipData.getData("text/plain");
 
@@ -941,6 +964,65 @@ export function createVirtualFileUtils(
     event.stopImmediatePropagation();
 
     insertPlainTextAtCaret(editable, pastedText);
+  }
+
+  function bridgeClipboardFilesToDrop(
+    editable: HTMLElement,
+    files: readonly File[],
+  ): boolean {
+    if (!editable.isConnected || files.length === 0) return false;
+
+    let transfer: DataTransfer;
+    try {
+      transfer = new DataTransfer();
+      for (const file of files) transfer.items.add(file);
+    } catch (error: unknown) {
+      reportRecoverableError("bridge Yuanbao clipboard files", error);
+      return false;
+    }
+
+    if (transfer.files.length !== files.length) return false;
+
+    let clientX = 0;
+    let clientY = 0;
+    const selection = window.getSelection();
+    const range =
+      selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+    if (range && editable.contains(range.startContainer)) {
+      try {
+        const rect = range.getBoundingClientRect();
+        if (Number.isFinite(rect.left) && Number.isFinite(rect.top)) {
+          clientX = rect.left + rect.width / 2;
+          clientY = rect.top + rect.height / 2;
+        }
+      } catch (error: unknown) {
+        reportRecoverableError("locate Yuanbao clipboard drop", error);
+      }
+    } else {
+      const rect = editable.getBoundingClientRect();
+      clientX = rect.left + rect.width / 2;
+      clientY = rect.top + rect.height / 2;
+    }
+
+    let dropEvent: Event;
+    if (typeof DragEvent === "function") {
+      dropEvent = new DragEvent("drop", {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: transfer,
+        clientX,
+        clientY,
+      });
+    } else {
+      dropEvent = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperties(dropEvent, {
+        dataTransfer: { value: transfer },
+        clientX: { value: clientX },
+        clientY: { value: clientY },
+      });
+    }
+    editable.dispatchEvent(dropEvent);
+    return true;
   }
 
   /**
@@ -1052,9 +1134,16 @@ export function createVirtualFileUtils(
     const editable = resolveComposerEditable(event.target);
     if (!editable) return;
 
-    // Same release as the `paste` net: a command that carries a file belongs to
-    // the host's upload path, whatever text flavour rode along with it.
-    if (clipboardCarriesFiles(event.dataTransfer)) return;
+    if (clipboardCarriesFiles(event.dataTransfer)) {
+      if (currentPlatform.bridgeClipboardFilesToDrop === true) {
+        const files = readClipboardFiles(event.dataTransfer);
+        if (bridgeClipboardFilesToDrop(editable, files)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+      }
+      return;
+    }
 
     const pastedText = readInputEventText(event);
 

@@ -145,6 +145,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   fixture.files.stopTracking();
   document.body.replaceChildren();
 });
@@ -702,18 +703,76 @@ describe("image paste", () => {
     return event;
   }
 
-  it("leaves an image-only paste to the platform upload flow", () => {
+  function installDataTransfer(): void {
+    class TestDataTransfer {
+      private readonly entries: File[] = [];
+      readonly items = {
+        add: (file: File): DataTransferItem => {
+          this.entries.push(file);
+          return {} as DataTransferItem;
+        },
+      };
+      get files(): FileList {
+        return this.entries as unknown as FileList;
+      }
+    }
+    vi.stubGlobal("DataTransfer", TestDataTransfer);
+  }
+
+  it("bridges Yuanbao file pastes to the existing drop upload flow", () => {
     fixture = createFixture({ platform: PLATFORMS.yuanbao });
+    installDataTransfer();
+    const editor = document.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    fixture.textarea.parentElement?.append(editor);
+    const attachments = [
+      new File(["image"], "shot.png", { type: "image/png" }),
+      new File(["video"], "clip.mp4", { type: "video/mp4" }),
+      new File(["document"], "notes.txt", { type: "text/plain" }),
+    ];
+    const drops: Event[] = [];
+    editor.addEventListener("drop", (event) => {
+      drops.push(event);
+    });
+
+    const paste = imagePasteEvent(editor, { files: attachments });
+
+    expect(paste.defaultPrevented).toBe(true);
+    expect(drops).toHaveLength(1);
+    const drop = drops[0] as Event & { dataTransfer: DataTransfer };
+    expect(drop.dataTransfer.files).toEqual(attachments);
+    expect(drop.bubbles).toBe(true);
+    expect(fixture.files.activeFileCount()).toBe(0);
+  });
+
+  it("keeps file pastes native on platforms without the Yuanbao bridge", () => {
+    installDataTransfer();
+    let dropCount = 0;
+    fixture.textarea.addEventListener("drop", () => dropCount++);
+
+    const paste = imagePasteEvent(fixture.textarea);
+
+    expect(paste.defaultPrevented).toBe(false);
+    expect(dropCount).toBe(0);
+  });
+
+  it("bridges an image-only paste into Yuanbao's upload flow", () => {
+    fixture = createFixture({ platform: PLATFORMS.yuanbao });
+    installDataTransfer();
+    let dropCount = 0;
+    fixture.textarea.addEventListener("drop", () => dropCount++);
 
     const event = imagePasteEvent(fixture.textarea);
 
-    expect(event.defaultPrevented).toBe(false);
+    expect(event.defaultPrevented).toBe(true);
+    expect(dropCount).toBe(1);
     expect(fixture.files.activeFileCount()).toBe(0);
     expect(tray()).toBeNull();
   });
 
   it("leaves an image paste alone when the clipboard also carries text", () => {
     fixture = createFixture({ platform: PLATFORMS.yuanbao });
+    installDataTransfer();
     const editor = fixture.textarea;
     editor.value = "前缀";
 
@@ -737,7 +796,7 @@ describe("image paste", () => {
     });
     editor.dispatchEvent(event);
 
-    expect(event.defaultPrevented).toBe(false);
+    expect(event.defaultPrevented).toBe(true);
     expect(editor.value).toBe("前缀");
     expect(fixture.files.activeFileCount()).toBe(0);
   });
@@ -768,8 +827,11 @@ describe("image paste", () => {
     expect(tray()).toBeNull();
   });
 
-  it("leaves a long paste that also carries an image to the platform", () => {
+  it("bridges an attachment instead of converting accompanying long text", () => {
     fixture = createFixture({ platform: PLATFORMS.yuanbao });
+    installDataTransfer();
+    let dropCount = 0;
+    fixture.textarea.addEventListener("drop", () => dropCount++);
 
     const event = new Event("paste", {
       bubbles: true,
@@ -788,8 +850,17 @@ describe("image paste", () => {
     });
     fixture.textarea.dispatchEvent(event);
 
-    // The image outweighs the text takeover: converting the text would throw
-    // the attachment away without ever telling the user.
+    expect(event.defaultPrevented).toBe(true);
+    expect(dropCount).toBe(1);
+    expect(fixture.files.activeFileCount()).toBe(0);
+  });
+
+  it("preserves native paste if the browser cannot construct a DataTransfer", () => {
+    fixture = createFixture({ platform: PLATFORMS.yuanbao });
+    vi.stubGlobal("DataTransfer", undefined);
+
+    const event = imagePasteEvent(fixture.textarea);
+
     expect(event.defaultPrevented).toBe(false);
     expect(fixture.files.activeFileCount()).toBe(0);
   });
