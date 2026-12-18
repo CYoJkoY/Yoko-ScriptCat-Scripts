@@ -12,7 +12,7 @@ const LABELS = {
 } as const;
 
 type ActionName = keyof typeof LABELS;
-type ActionElements = Record<ActionName, HTMLElement>;
+type ActionElements = Partial<Record<ActionName, HTMLElement>> & { like: HTMLElement };
 
 const actionNames = Object.keys(LABELS) as ActionName[];
 const completedVideos = new WeakSet<Element>();
@@ -39,7 +39,18 @@ function matchesAction(element: HTMLElement, action: ActionName): boolean {
 }
 
 function findActions(root: ParentNode): ActionElements | null {
-  const matches = {} as Partial<ActionElements>;
+  const matches = {} as Partial<Record<ActionName, HTMLElement>>;
+  const douyinActions: Record<ActionName, string> = {
+    like: '[data-e2e="video-player-digg"]',
+    recommend: '[data-e2e="video-player-recommend"]',
+    favorite: '[data-e2e="video-player-collect"]',
+    share: '[data-e2e="video-player-share"]',
+  };
+  for (const action of actionNames) {
+    const element = root.querySelector<HTMLElement>(douyinActions[action]);
+    if (element) matches[action] = element;
+  }
+
   const candidates = root.querySelectorAll<HTMLElement>(
     'button,[role="button"],[data-e2e],[aria-label],[title]',
   );
@@ -51,9 +62,18 @@ function findActions(root: ParentNode): ActionElements | null {
       }
     }
   }
-  return actionNames.every((action) => matches[action] !== undefined)
-    ? matches as ActionElements
-    : null;
+
+  const like = matches.like;
+  if (!like) return null;
+
+  const actionBar = like.parentElement?.parentElement;
+  if (actionBar) {
+    for (const action of actionNames) {
+      const element = matches[action];
+      if (element && !actionBar.contains(element)) delete matches[action];
+    }
+  }
+  return matches as ActionElements;
 }
 
 function countFor(element: HTMLElement): number {
@@ -165,7 +185,11 @@ function nearestVideoRoot(element: HTMLElement): Element {
 }
 
 function updateCount(button: HTMLButtonElement, actions: ActionElements): void {
-  const count = Math.min(...actionNames.map((action) => countFor(actions[action])));
+  const counts = actionNames
+    .map((action) => actions[action])
+    .filter((element): element is HTMLElement => element !== undefined)
+    .map(countFor);
+  const count = counts.length ? Math.min(...counts) : 0;
   const countElement = button.querySelector<HTMLElement>(`.${BUTTON_CLASS}__count`);
   const formatted = count.toLocaleString("zh-CN");
   if (countElement && countElement.textContent !== formatted) countElement.textContent = formatted;
@@ -173,8 +197,10 @@ function updateCount(button: HTMLButtonElement, actions: ActionElements): void {
 
 function installFor(actions: ActionElements): void {
   const like = actions.like;
-  if (like.parentElement === null) return;
-  const existing = like.parentElement.querySelector<HTMLButtonElement>(`.${BUTTON_CLASS}`);
+  const likeWrapper = like.parentElement;
+  const actionBar = likeWrapper?.parentElement;
+  if (!likeWrapper || !actionBar) return;
+  const existing = actionBar.querySelector<HTMLButtonElement>(`.${BUTTON_CLASS}`);
   if (existing) {
     updateCount(existing, actions);
     return;
@@ -196,16 +222,18 @@ function installFor(actions: ActionElements): void {
   button.addEventListener("click", () => {
     const currentActions = findActions(document) ?? actions;
     for (const action of actionNames) {
+      const element = currentActions[action];
+      if (!element) continue;
       if (action === "share") {
-        shareWithRecentFriend(currentActions.share);
-      } else if (!isActive(currentActions[action], action)) {
-        currentActions[action].click();
+        shareWithRecentFriend(element);
+      } else if (!isActive(element, action)) {
+        element.click();
       }
     }
     completedVideos.add(videoRoot);
     button.classList.add(ACTIVE_CLASS);
   });
-  like.parentElement.insertBefore(button, like);
+  actionBar.insertBefore(button, likeWrapper);
   updateCount(button, actions);
 }
 
@@ -226,5 +254,5 @@ if (document.readyState === "loading") {
   start();
 }
 
-export { findActions };
+export { findActions, installFor };
 
