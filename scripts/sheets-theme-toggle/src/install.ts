@@ -8,7 +8,22 @@ import { createThemeButton, updateThemeButton } from "./ui/button";
 import { createThemeMount } from "./ui/mount";
 
 const THEME_TRANSITION_MS = 260;
-const REPAINT_AFTER_TRANSITION_MS = THEME_TRANSITION_MS + 40;
+const RELOAD_AFTER_TRANSITION_MS = THEME_TRANSITION_MS + 40;
+
+/**
+ * Reload the editor once the theme transition has finished. Sheets keeps
+ * painting the grid after a switch, so a single in-place repaint can still be
+ * overwritten; a reload rebuilds every canvas from scratch, which is the only
+ * state the user has seen stay clean. The preference is already stored, so the
+ * reloaded page starts in the chosen mode.
+ */
+function reloadAfterTransition(view: Window | null, timer: number | null): number | null {
+  if (view === null) return null;
+  if (timer !== null) view.clearTimeout(timer);
+  return view.setTimeout(() => {
+    view.location.reload();
+  }, RELOAD_AFTER_TRANSITION_MS);
+}
 
 export interface SheetsThemeController {
   /** The mode currently painted, after the system preference was resolved. */
@@ -44,7 +59,7 @@ export function installSheetsTheme(options: SheetsThemeOptions = {}): SheetsThem
   canvasTheme.setMode(mode);
 
   const button = createThemeButton(doc, mode);
-  let repaintTimer: number | null = null;
+  let reloadTimer: number | null = null;
   const paint = (next: ThemeMode, persist: boolean): void => {
     const changed = mode !== next;
     mode = next;
@@ -54,13 +69,7 @@ export function installSheetsTheme(options: SheetsThemeOptions = {}): SheetsThem
     if (persist) preference.write(mode);
     if (!changed) return;
     canvasTheme.animateTransition();
-    const view = doc.defaultView;
-    if (view === null) return;
-    if (repaintTimer !== null) view.clearTimeout(repaintTimer);
-    repaintTimer = view.setTimeout(() => {
-      repaintTimer = null;
-      canvasTheme.repaint();
-    }, REPAINT_AFTER_TRANSITION_MS);
+    reloadTimer = reloadAfterTransition(doc.defaultView, reloadTimer);
   };
 
   const onClick = (): void => paint(toggleThemeMode(mode), true);
@@ -96,8 +105,8 @@ export function installSheetsTheme(options: SheetsThemeOptions = {}): SheetsThem
       unsubscribe();
       mount.dispose();
       button.remove();
-      if (repaintTimer !== null) doc.defaultView?.clearTimeout(repaintTimer);
-      repaintTimer = null;
+      if (reloadTimer !== null) doc.defaultView?.clearTimeout(reloadTimer);
+      reloadTimer = null;
       canvasTheme.dispose();
       releaseTheme(doc);
       removeThemeStyle(doc);
