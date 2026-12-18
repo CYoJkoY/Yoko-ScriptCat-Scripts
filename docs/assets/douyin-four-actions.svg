@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Douyin Four Actions, adapted from the Douyin logo mark">
+  <!-- Adapted from the official Douyin mark (https://www.douyin.com/favicon.ico):
+       the chromatic-offset note is kept, and a four-actions badge is added. -->
+  <rect width="64" height="64" rx="15" fill="#0b0b10"/>
+  <g transform="translate(-1.7 -1.7)" fill="#25f4ee" stroke="#25f4ee">
+    <circle cx="22" cy="42" r="9"/>
+    <rect x="29" y="10" width="7.5" height="32"/>
+    <path d="M36.5 11c.6 7.6 5.2 12.2 12.5 12.6" fill="none" stroke-width="7" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(1.7 1.7)" fill="#fe2c55" stroke="#fe2c55">
+    <circle cx="22" cy="42" r="9"/>
+    <rect x="29" y="10" width="7.5" height="32"/>
+    <path d="M36.5 11c.6 7.6 5.2 12.2 12.5 12.6" fill="none" stroke-width="7" stroke-linecap="round"/>
+  </g>
+  <g fill="#fff" stroke="#fff">
+    <circle cx="22" cy="42" r="9"/>
+    <rect x="29" y="10" width="7.5" height="32"/>
+    <path d="M36.5 11c.6 7.6 5.2 12.2 12.5 12.6" fill="none" stroke-width="7" stroke-linecap="round"/>
+  </g>
+  <rect x="31" y="31" width="32" height="32" rx="10" fill="#fe2c55" stroke="#0b0b10" stroke-width="2.5"/>
+  <text x="47" y="55" text-anchor="middle" fill="#fff" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="700">4</text>
+</svg>
