@@ -91,6 +91,16 @@
   }
   function findActions(root) {
     const matches = {};
+    const douyinActions = {
+      like: '[data-e2e="video-player-digg"]',
+      recommend: '[data-e2e="video-player-recommend"]',
+      favorite: '[data-e2e="video-player-collect"]',
+      share: '[data-e2e="video-player-share"]'
+    };
+    for (const action of actionNames) {
+      const element = root.querySelector(douyinActions[action]);
+      if (element) matches[action] = element;
+    }
     const candidates = root.querySelectorAll(
       'button,[role="button"],[data-e2e],[aria-label],[title]'
     );
@@ -102,7 +112,16 @@
         }
       }
     }
-    return actionNames.every((action) => matches[action] !== void 0) ? matches : null;
+    const like = matches.like;
+    if (!like) return null;
+    const actionBar = like.parentElement?.parentElement;
+    if (actionBar) {
+      for (const action of actionNames) {
+        const element = matches[action];
+        if (element && !actionBar.contains(element)) delete matches[action];
+      }
+    }
+    return matches;
   }
   function countFor(element) {
     const explicit = element.querySelector(
@@ -206,15 +225,18 @@
     ) ?? element.parentElement ?? element;
   }
   function updateCount(button, actions) {
-    const count = Math.min(...actionNames.map((action) => countFor(actions[action])));
+    const counts = actionNames.map((action) => actions[action]).filter((element) => element !== void 0).map(countFor);
+    const count = counts.length ? Math.min(...counts) : 0;
     const countElement = button.querySelector(`.${BUTTON_CLASS}__count`);
     const formatted = count.toLocaleString("zh-CN");
     if (countElement && countElement.textContent !== formatted) countElement.textContent = formatted;
   }
   function installFor(actions) {
     const like = actions.like;
-    if (like.parentElement === null) return;
-    const existing = like.parentElement.querySelector(`.${BUTTON_CLASS}`);
+    const likeWrapper = like.parentElement;
+    const actionBar = likeWrapper?.parentElement;
+    if (!likeWrapper || !actionBar) return;
+    const existing = actionBar.querySelector(`.${BUTTON_CLASS}`);
     if (existing) {
       updateCount(existing, actions);
       return;
@@ -234,16 +256,18 @@
     button.addEventListener("click", () => {
       const currentActions = findActions(document) ?? actions;
       for (const action of actionNames) {
+        const element = currentActions[action];
+        if (!element) continue;
         if (action === "share") {
-          shareWithRecentFriend(currentActions.share);
-        } else if (!isActive(currentActions[action], action)) {
-          currentActions[action].click();
+          shareWithRecentFriend(element);
+        } else if (!isActive(element, action)) {
+          element.click();
         }
       }
       completedVideos.add(videoRoot);
       button.classList.add(ACTIVE_CLASS);
     });
-    like.parentElement.insertBefore(button, like);
+    actionBar.insertBefore(button, likeWrapper);
     updateCount(button, actions);
   }
   function scan() {
