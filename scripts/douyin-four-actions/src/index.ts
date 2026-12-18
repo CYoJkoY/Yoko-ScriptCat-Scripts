@@ -22,13 +22,13 @@ function normalize(value: string): string {
 }
 
 function labelOf(element: HTMLElement): string {
-  return normalize([
+  return [
     element.getAttribute("aria-label"),
     element.getAttribute("title"),
     element.dataset["e2e"],
     element.dataset["testid"],
     element.textContent,
-  ].filter(Boolean).join(" "));
+  ].filter(Boolean).join(" ");
 }
 
 function matchesAction(element: HTMLElement, action: ActionName): boolean {
@@ -36,6 +36,25 @@ function matchesAction(element: HTMLElement, action: ActionName): boolean {
   if (!label || label.length > 48) return false;
   if (action === "like" && /dislike|unlike|不喜欢/.test(label)) return false;
   return LABELS[action].some((term) => label.includes(normalize(term)));
+}
+
+const RECOMMEND_EXCLUDE = /相关|不感兴趣|减少|举报|推荐给|更多/;
+
+/**
+ * A recommend control must be an exact short label on a real control. Related
+ * content headings such as "相关推荐" are text, not an action, and clicking
+ * them would navigate away instead of recommending the video.
+ */
+function isRecommendControl(element: HTMLElement): boolean {
+  if (element.closest(`.${BUTTON_CLASS}`) || element.closest("a[href]")) return false;
+  if (/guide/i.test(element.dataset["e2e"] ?? "")) return false;
+  const label = normalize([
+    element.getAttribute("aria-label"),
+    element.getAttribute("title"),
+    element.textContent,
+  ].filter(Boolean).join(" "));
+  if (!label || label.length > 24 || RECOMMEND_EXCLUDE.test(label)) return false;
+  return /^(?:已)?推荐(?:\d[\d.万亿]*)?$/.test(label) || label === "recommend";
 }
 
 function findActions(root: ParentNode): ActionElements | null {
@@ -72,6 +91,15 @@ function findActions(root: ParentNode): ActionElements | null {
         }
       }
     }
+    if (matches.recommend === undefined && candidate.activeVideo) {
+      const recommendationCandidates = [
+        ...candidate.activeVideo.querySelectorAll<HTMLElement>(
+          'button,[role="button"],[data-e2e],[aria-label],[title]',
+        ),
+      ].filter(isRecommendControl);
+      const recommendation = recommendationCandidates.at(-1);
+      if (recommendation) matches.recommend = recommendation;
+    }
     if (matches.like) return matches as ActionElements;
   }
   return null;
@@ -87,12 +115,23 @@ function countFor(element: HTMLElement): number {
 
 function isActive(element: HTMLElement, action: ActionName): boolean {
   if (element.getAttribute("aria-pressed") === "true") return true;
+  if (hasActiveState(element)) {
+    return true;
+  }
   const label = labelOf(element);
   if (LABELS[action].some((term) => term.startsWith("已") && label.includes(normalize(term)))) {
     return true;
   }
   return /(?:^|[-_\s])(active|selected|liked|collected)(?:$|[-_\s])/i.test(element.className)
     || element.dataset["state"] === "active";
+}
+
+/** Douyin marks a completed action with data-e2e-state on the control or its child. */
+function hasActiveState(element: Element): boolean {
+  const isActiveState = (value: string | null): boolean =>
+    /^video-player-is-/.test(value ?? "") && !/no-/.test(value ?? "");
+  return isActiveState(element.getAttribute("data-e2e-state"))
+    || [...element.querySelectorAll("[data-e2e-state]")].some((child) => isActiveState(child.getAttribute("data-e2e-state")));
 }
 
 function createIcon(): SVGSVGElement {
@@ -121,6 +160,8 @@ function styleButton(): void {
     .${BUTTON_CLASS}__count{font-size:12px;line-height:16px;white-space:nowrap}
     .${BUTTON_CLASS}--active{color:#fff;filter:brightness(1.2)}
     .${BUTTON_CLASS}--active .${BUTTON_CLASS}__icon{filter:drop-shadow(0 0 4px #fff)}
+    .${BUTTON_CLASS}--partial{color:#ffd76e}
+    .${BUTTON_CLASS}--partial .${BUTTON_CLASS}__icon{filter:drop-shadow(0 0 3px #ffd76e)}
     .${BUTTON_CLASS}:focus-visible{outline:2px solid #fff;outline-offset:3px;border-radius:4px}
     .${BUTTON_CLASS}-recent{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px;border-block-end:1px solid #8884;color:inherit;font:13px/1.4 system-ui,sans-serif}
     .${BUTTON_CLASS}-recent__title{flex-basis:100%;margin:0 2px 2px;opacity:.72;font-size:12px}
@@ -217,8 +258,18 @@ function installFor(actions: ActionElements): void {
         element.click();
       }
     }
-    completedVideos.add(videoRoot);
-    button.classList.add(ACTIVE_CLASS);
+    if (currentActions.recommend) {
+      completedVideos.add(videoRoot);
+      button.classList.remove(`${BUTTON_CLASS}--partial`);
+      button.classList.add(ACTIVE_CLASS);
+      button.title = "已执行点赞、推荐、收藏、分享";
+      button.setAttribute("aria-label", "已执行一键四连：点赞、推荐、收藏、分享");
+    } else {
+      button.classList.remove(ACTIVE_CLASS);
+      button.classList.add(`${BUTTON_CLASS}--partial`);
+      button.title = "当前网页版没有可用的推荐控件，未完成四连";
+      button.setAttribute("aria-label", "未完成四连：当前网页版没有可用的推荐控件");
+    }
   });
   actionBar.insertBefore(button, likeWrapper);
   updateCount(button, actions);

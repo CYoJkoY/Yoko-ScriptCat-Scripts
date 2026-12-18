@@ -116,4 +116,65 @@ describe("Douyin action bar integration", () => {
     await new Promise((resolve) => window.setTimeout(resolve, 0));
     expect(document.querySelector(".new-bar .yoko-douyin-four-actions")).not.toBeNull();
   });
+
+  it("finds a recommend control in the active video and clicks it once", () => {
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video">
+        <div class="bar">
+          <div tabindex="0"><div data-e2e="video-player-digg">9</div></div>
+          <div data-e2e="video-player-collect">9</div><div data-e2e="video-player-share">9</div>
+        </div>
+        <button data-e2e="video-player-recommend">推荐</button>
+      </div>
+    `;
+    const clicks: string[] = [];
+    document.querySelector('[data-e2e="video-player-recommend"]')!
+      .addEventListener("click", () => clicks.push("recommend"));
+    const actions = findActions(document)!;
+    expect(actions.recommend?.dataset["e2e"]).toBe("video-player-recommend");
+    installFor(actions);
+    document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!.click();
+    expect(clicks).toEqual(["recommend"]);
+  });
+
+  it("does not click a recommend control that is already recommended", () => {
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video">
+        <div class="bar"><div tabindex="0"><div data-e2e="video-player-digg">9</div></div></div>
+        <div data-e2e="video-player-recommend" data-e2e-state="video-player-is-recommended">已推荐</div>
+      </div>
+    `;
+    const clicks: string[] = [];
+    document.querySelector('[data-e2e="video-player-recommend"]')!
+      .addEventListener("click", () => clicks.push("recommend"));
+    installFor(findActions(document)!);
+    document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!.click();
+    expect(clicks).toEqual([]);
+  });
+
+  it("ignores related-content text that only looks like a recommend action", () => {
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video">
+        <div class="bar"><div tabindex="0"><div data-e2e="video-player-digg">9</div></div></div>
+        <a href="/search?q=1"><div>相关推荐</div></a>
+      </div>
+    `;
+    expect(findActions(document)?.recommend).toBeUndefined();
+  });
+
+  it("reports an incomplete four actions run when the page has no recommend control", () => {
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video">
+        <div class="bar">
+          <div tabindex="0"><div data-e2e="video-player-digg">9</div></div>
+          <div data-e2e="video-player-collect">9</div><div data-e2e="video-player-share">9</div>
+        </div>
+      </div>
+    `;
+    installFor(findActions(document)!);
+    const button = document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!;
+    button.click();
+    expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(false);
+    expect(button.classList.contains("yoko-douyin-four-actions--partial")).toBe(true);
+  });
 });
