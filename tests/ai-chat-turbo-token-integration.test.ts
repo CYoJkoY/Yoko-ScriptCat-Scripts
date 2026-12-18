@@ -105,19 +105,22 @@ async function openChat(path: string): Promise<void> {
   await pump(2);
 }
 
-function ledgerTotals(): { input: number; output: number } {
+function ledgerTotals(scope = window.location.host + window.location.pathname + window.location.search): {
+  input: number;
+  output: number;
+} {
   const raw = window.localStorage.getItem(STORAGE_KEY_TOKEN_LEDGER);
-  const ledger = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  const ledger = raw
+    ? (JSON.parse(raw) as Record<string, unknown>)[scope]
+    : undefined;
   let input = 0;
   let output = 0;
-  for (const conversation of Object.values(ledger)) {
-    const entries =
-      (conversation as { entries?: Record<string, { inputTokens?: number; outputTokens?: number }> })
-        .entries ?? {};
-    for (const entry of Object.values(entries)) {
-      input += entry.inputTokens ?? 0;
-      output += entry.outputTokens ?? 0;
-    }
+  const entries =
+    (ledger as { entries?: Record<string, { inputTokens?: number; outputTokens?: number }> } | undefined)
+      ?.entries ?? {};
+  for (const entry of Object.values(entries)) {
+    input += entry.inputTokens ?? 0;
+    output += entry.outputTokens ?? 0;
   }
   return { input, output };
 }
@@ -221,7 +224,10 @@ describe("cumulative token ledger in the engine", () => {
      * drops the provisional answer, which is re-measured when the chat comes
      * back instead of being trusted as final.
      */
-    expect(ledgerTotals()).toEqual({ input: Number(firstInput), output: Number(firstOutput) });
+    expect(ledgerTotals("chatgpt.com/c/example-chat")).toEqual({
+      input: Number(firstInput),
+      output: Number(firstOutput),
+    });
     expect(statusValue("输入 token")).toBe("0");
 
     // Reopening the chat mounts the same messages again.
