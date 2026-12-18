@@ -359,6 +359,11 @@ export interface PlatformDefinition {
    */
   readonly pastePlainText?: boolean;
   /**
+   * The host's paste handler drops file payloads that its drop uploader accepts.
+   * When enabled, file pastes are bridged to that existing drop contract.
+   */
+  readonly bridgeClipboardFilesToDrop?: boolean;
+  /**
    * Single-message character cap enforced by the composer. `null` when the
    * host does not declare or need a hard cap. The engine uses this only to
    * plan oversized virtual-file payloads, never to split ordinary typing.
@@ -1066,6 +1071,7 @@ export const PLATFORMS = {
      * for. The composer therefore always receives the plain-text flavour.
      */
     pastePlainText: true,
+    bridgeClipboardFilesToDrop: true,
     // Measured on the live composer: a 50,000-character `insertText` stayed,
     // while 50,001 characters was rejected as over the input limit.
     composerTextLimit: 50000,
