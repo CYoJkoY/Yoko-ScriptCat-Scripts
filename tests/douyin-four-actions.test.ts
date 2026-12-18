@@ -35,6 +35,15 @@ describe("recent share friends", () => {
     expect(contacts.map((contact) => contact.key)).toEqual(["小明", "小红"]);
   });
 
+  it("identifies a contact by its explicit Douyin ID", () => {
+    document.body.innerHTML = `
+      <div data-e2e="video-share-container">
+        <button data-douyin-id="unique_88"><img alt="小明"><span>小明</span></button>
+      </div>
+    `;
+    expect(findRecentContacts(document)[0]?.douyinId).toBe("unique_88");
+  });
+
   it("does not mistake unrelated page avatars for share recipients", () => {
     document.body.innerHTML = `
       <button><img alt="作者"></button>
@@ -117,24 +126,22 @@ describe("Douyin action bar integration", () => {
     expect(document.querySelector(".new-bar .yoko-douyin-four-actions")).not.toBeNull();
   });
 
-  it("finds a recommend control in the active video and clicks it once", () => {
+  it("dispatches Douyin's P recommend shortcut when the four-action button is clicked", () => {
     document.body.innerHTML = `
       <div data-e2e="feed-active-video">
         <div class="bar">
           <div tabindex="0"><div data-e2e="video-player-digg">9</div></div>
           <div data-e2e="video-player-collect">9</div><div data-e2e="video-player-share">9</div>
         </div>
-        <button data-e2e="video-player-recommend">推荐</button>
       </div>
     `;
-    const clicks: string[] = [];
-    document.querySelector('[data-e2e="video-player-recommend"]')!
-      .addEventListener("click", () => clicks.push("recommend"));
+    const keys: string[] = [];
+    document.addEventListener("keydown", (event) => keys.push((event as KeyboardEvent).key));
     const actions = findActions(document)!;
-    expect(actions.recommend?.dataset["e2e"]).toBe("video-player-recommend");
+    expect(actions.recommend).toBeUndefined();
     installFor(actions);
     document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!.click();
-    expect(clicks).toEqual(["recommend"]);
+    expect(keys).toEqual(["p"]);
   });
 
   it("does not click a recommend control that is already recommended", () => {
@@ -162,7 +169,7 @@ describe("Douyin action bar integration", () => {
     expect(findActions(document)?.recommend).toBeUndefined();
   });
 
-  it("reports an incomplete four actions run when the page has no recommend control", () => {
+  it("marks the four-action button complete after dispatching the P shortcut", () => {
     document.body.innerHTML = `
       <div data-e2e="feed-active-video">
         <div class="bar">
@@ -174,7 +181,43 @@ describe("Douyin action bar integration", () => {
     installFor(findActions(document)!);
     const button = document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!;
     button.click();
-    expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(false);
-    expect(button.classList.contains("yoko-douyin-four-actions--partial")).toBe(true);
+    expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(true);
+    expect(button.classList.contains("yoko-douyin-four-actions--partial")).toBe(false);
+  });
+
+  it("auto-sends only to a configured Douyin ID present in the native share panel", async () => {
+    const values = new Map<string, string>([["yoko-douyin-four-actions-share-ids", "unique_88"]]);
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+      },
+    });
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video"><div class="bar">
+        <div tabindex="0"><div data-e2e="video-player-digg">9</div></div>
+        <div data-e2e="video-player-collect">9</div>
+        <div><div data-e2e="video-player-share">9</div></div>
+      </div></div>
+    `;
+    let sends = 0;
+    document.querySelector('[data-e2e="video-player-share"]')!.addEventListener("click", () => {
+      const panel = document.createElement("div");
+      panel.dataset["e2e"] = "video-share-container";
+      panel.innerHTML = `
+        <button data-douyin-id="unique_88"><img alt="好友"></button>
+        <button data-e2e="share-friend-send">发送</button>
+      `;
+      panel.querySelector("[data-e2e='share-friend-send']")!.addEventListener("click", () => sends += 1);
+      document.body.append(panel);
+    });
+    installFor(findActions(document)!);
+    document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!.click();
+    await new Promise((resolve) => window.setTimeout(resolve, 200));
+    expect(sends).toBe(1);
+    expect(document.querySelector(".yoko-douyin-four-actions-share-settings__status")?.textContent)
+      .toContain("unique_88");
   });
 });

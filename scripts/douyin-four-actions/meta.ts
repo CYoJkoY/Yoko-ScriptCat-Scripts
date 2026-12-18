@@ -3,8 +3,8 @@ import type { UserscriptMeta } from "../../shared/userscript/meta";
 const meta = {
   name: "Douyin Four Actions",
   namespace: "https://cyojkoy.github.io/Payment/",
-  version: "1.2.0",
-  description: "在抖音视频操作栏添加一键四连按钮，依次执行点赞、推荐、收藏和分享，并显示四项计数中的最小值；分享面板顶部提供最近好友，点选即可直接分享。",
+  version: "1.3.0",
+  description: "在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示四项计数中的最小值。",
   author: "Yoko",
   updateURL: "https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@main/dist/douyin-four-actions.user.js",
   downloadURL: "https://ghfast.top/https://raw.githubusercontent.com/CYoJkoY/Yoko-ScriptCat-Scripts/main/dist/douyin-four-actions.user.js",
