@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Google Sheets Theme Toggle
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.0.18
-// @description  在 Google 表格（/spreadsheets/d/*）编辑界面右侧工具栏加一个深浅主题切换按钮；深色同时调整界面外壳与表格画布，提亮文字、压暗刺眼的浅色填充，切换工作表时即时着色、浅→深切换时折叠中性及浅色抗锯齿亮噪点（保留色相、不整体反色），并在网格 blit 之前接管与之同源的游离、离屏与暂存格子缓存（含空白透明缓存及挂在隐藏容器里的画布），每次主题切换都从缓存原始像素重建，避免反复切换造成画面累积劣化；按录制的文字色重建文字边缘抗锯齿；切换时外壳与网格做一次短过渡，过渡结束后再强制网格重绘一次，主题生效时窗口重新获得焦点或页面恢复可见也会重绘；同时通过压矮网格容器 1px、轻推滚动与补发 resize 触发 Google 立即整块重绘，保护 drawImage 图片像素（按 3/5/9 参数与变换解析目标矩形）、按角色曲线映射渐变与离屏上下文色标，并保护 save/restore 状态，偏好持久化并跟随系统。
+// @version      1.0.19
+// @description  在 Google 表格（/spreadsheets/d/*）编辑界面右侧工具栏加一个深浅主题切换按钮；深色同时调整界面外壳与表格画布，提亮文字、压暗刺眼的浅色填充，切换工作表时即时着色、浅→深切换时折叠中性及浅色抗锯齿亮噪点（保留色相、不整体反色），并在网格 blit 之前接管与之同源的游离、离屏与暂存格子缓存（含空白透明缓存及挂在隐藏容器里的画布），每次主题切换都从缓存原始像素重建，避免反复切换造成画面累积劣化；按录制的文字色重建文字边缘抗锯齿；切换时外壳与网格做一次短过渡，过渡结束后自动刷新页面，让 Sheets 从干净状态重建网格，主题生效时窗口重新获得焦点或页面恢复可见也会重绘；同时通过压矮网格容器 1px、轻推滚动与补发 resize 触发 Google 立即整块重绘，保护 drawImage 图片像素（按 3/5/9 参数与变换解析目标矩形）、按角色曲线映射渐变与离屏上下文色标，并保护 save/restore 状态，偏好持久化并跟随系统。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/sheets-theme-toggle.user.js
 // @downloadURL  https://ghfast.top/https://raw.githubusercontent.com/CYoJkoY/Yoko-ScriptCat-Scripts/release/sheets-theme-toggle.user.js
@@ -1184,9 +1184,6 @@
           box.classList.add("yoko-sheets-grid-theme-transition");
         }
       },
-      repaint: () => {
-        if (!disposed) requestRepaint(doc.defaultView);
-      },
       dispose: () => {
         if (disposed) return;
         const win = doc.defaultView;
@@ -1835,7 +1832,14 @@
 
   // scripts/sheets-theme-toggle/src/install.ts
   var THEME_TRANSITION_MS2 = 260;
-  var REPAINT_AFTER_TRANSITION_MS = THEME_TRANSITION_MS2 + 40;
+  var RELOAD_AFTER_TRANSITION_MS = THEME_TRANSITION_MS2 + 40;
+  function reloadAfterTransition(view, timer) {
+    if (view === null) return null;
+    if (timer !== null) view.clearTimeout(timer);
+    return view.setTimeout(() => {
+      view.location.reload();
+    }, RELOAD_AFTER_TRANSITION_MS);
+  }
   function installSheetsTheme(options = {}) {
     const doc = options.doc ?? document;
     const preference = createThemePreference(options.scope ?? globalThis);
@@ -1846,7 +1850,7 @@
     const canvasTheme = installCanvasTheme({ doc, ...options.scope === void 0 ? {} : { scope: options.scope } });
     canvasTheme.setMode(mode);
     const button = createThemeButton(doc, mode);
-    let repaintTimer = null;
+    let reloadTimer = null;
     const paint = (next, persist) => {
       const changed = mode !== next;
       mode = next;
@@ -1856,13 +1860,7 @@
       if (persist) preference.write(mode);
       if (!changed) return;
       canvasTheme.animateTransition();
-      const view = doc.defaultView;
-      if (view === null) return;
-      if (repaintTimer !== null) view.clearTimeout(repaintTimer);
-      repaintTimer = view.setTimeout(() => {
-        repaintTimer = null;
-        canvasTheme.repaint();
-      }, REPAINT_AFTER_TRANSITION_MS);
+      reloadTimer = reloadAfterTransition(doc.defaultView, reloadTimer);
     };
     const onClick = () => paint(toggleThemeMode(mode), true);
     button.addEventListener("click", onClick);
@@ -1888,8 +1886,8 @@
         unsubscribe();
         mount.dispose();
         button.remove();
-        if (repaintTimer !== null) doc.defaultView?.clearTimeout(repaintTimer);
-        repaintTimer = null;
+        if (reloadTimer !== null) doc.defaultView?.clearTimeout(reloadTimer);
+        reloadTimer = null;
         canvasTheme.dispose();
         releaseTheme(doc);
         removeThemeStyle(doc);
