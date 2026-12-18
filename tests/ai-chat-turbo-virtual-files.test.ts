@@ -712,6 +712,9 @@ describe("image paste", () => {
           return {} as DataTransferItem;
         },
       };
+      get types(): readonly string[] {
+        return this.entries.length > 0 ? ["Files"] : [];
+      }
       get files(): FileList {
         return this.entries as unknown as FileList;
       }
@@ -768,6 +771,59 @@ describe("image paste", () => {
     expect(dropCount).toBe(1);
     expect(fixture.files.activeFileCount()).toBe(0);
     expect(tray()).toBeNull();
+  });
+
+  it("uses an in-editor drop point when the caret has no visible rectangle", () => {
+    fixture = createFixture({ platform: PLATFORMS.yuanbao });
+    installDataTransfer();
+    const editor = document.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    fixture.textarea.parentElement?.append(editor);
+    vi.spyOn(editor, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(100, 120, 240, 60),
+    );
+    const range = {
+      startContainer: editor,
+      getBoundingClientRect: () => new DOMRect(0, 0, 0, 0),
+    } as unknown as Range;
+    vi.spyOn(window, "getSelection").mockReturnValue({
+      rangeCount: 1,
+      getRangeAt: () => range,
+    } as unknown as Selection);
+    const uploadedFiles: File[] = [];
+    window.addEventListener(
+      "drop",
+      (event) => {
+        const drop = event as Event & {
+          clientX: number;
+          clientY: number;
+          dataTransfer: DataTransfer;
+        };
+        const rect = editor.getBoundingClientRect();
+        if (
+          drop.clientX >= rect.left &&
+          drop.clientX <= rect.right &&
+          drop.clientY >= rect.top &&
+          drop.clientY <= rect.bottom &&
+          drop.dataTransfer.types.includes("Files")
+        ) {
+          uploadedFiles.push(...Array.from(drop.dataTransfer.files));
+        }
+      },
+      { capture: true, once: true },
+    );
+    const drops: Array<Event & { clientX: number; clientY: number }> = [];
+    editor.addEventListener("drop", (event) => {
+      drops.push(event as Event & { clientX: number; clientY: number });
+    });
+
+    const paste = imagePasteEvent(editor);
+
+    expect(paste.defaultPrevented).toBe(true);
+    expect(drops).toHaveLength(1);
+    expect(drops[0].clientX).toBe(220);
+    expect(drops[0].clientY).toBe(150);
+    expect(uploadedFiles).toHaveLength(1);
   });
 
   it("leaves an image paste alone when the clipboard also carries text", () => {

@@ -983,25 +983,32 @@ export function createVirtualFileUtils(
 
     if (transfer.files.length !== files.length) return false;
 
-    let clientX = 0;
-    let clientY = 0;
+    const editableRect = editable.getBoundingClientRect();
+    let clientX = editableRect.left + editableRect.width / 2;
+    let clientY = editableRect.top + editableRect.height / 2;
     const selection = window.getSelection();
     const range =
       selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
     if (range && editable.contains(range.startContainer)) {
       try {
         const rect = range.getBoundingClientRect();
-        if (Number.isFinite(rect.left) && Number.isFinite(rect.top)) {
-          clientX = rect.left + rect.width / 2;
-          clientY = rect.top + rect.height / 2;
+        const rangeX = rect.left + rect.width / 2;
+        const rangeY = rect.top + rect.height / 2;
+        if (
+          Number.isFinite(rangeX) &&
+          Number.isFinite(rangeY) &&
+          (rect.width > 0 || rect.height > 0) &&
+          rangeX >= editableRect.left &&
+          rangeX <= editableRect.right &&
+          rangeY >= editableRect.top &&
+          rangeY <= editableRect.bottom
+        ) {
+          clientX = rangeX;
+          clientY = rangeY;
         }
       } catch (error: unknown) {
         reportRecoverableError("locate Yuanbao clipboard drop", error);
       }
-    } else {
-      const rect = editable.getBoundingClientRect();
-      clientX = rect.left + rect.width / 2;
-      clientY = rect.top + rect.height / 2;
     }
 
     let dropEvent: Event;
