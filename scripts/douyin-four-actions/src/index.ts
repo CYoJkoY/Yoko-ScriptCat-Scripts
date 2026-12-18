@@ -4,6 +4,7 @@ import { findRecentContacts } from "./recent-share";
 const BUTTON_CLASS = "yoko-douyin-four-actions";
 const ACTIVE_CLASS = `${BUTTON_CLASS}--active`;
 const RECENT_ATTRIBUTE = "data-yoko-recent-friends";
+const SHARE_SETTINGS_KEY = "yoko-douyin-four-actions-share-ids";
 const LABELS = {
   like: ["点赞", "已点赞", "like", "liked"],
   recommend: ["推荐", "已推荐", "recommend"],
@@ -55,6 +56,46 @@ function isRecommendControl(element: HTMLElement): boolean {
   ].filter(Boolean).join(" "));
   if (!label || label.length > 24 || RECOMMEND_EXCLUDE.test(label)) return false;
   return /^(?:已)?推荐(?:\d[\d.万亿]*)?$/.test(label) || label === "recommend";
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement
+    && (target.isContentEditable || target.closest("input,textarea,select,[role='textbox']") !== null);
+}
+
+function triggerRecommendShortcut(): boolean {
+  if (isEditableTarget(document.activeElement)) return false;
+  const event = new KeyboardEvent("keydown", {
+    key: "p",
+    code: "KeyP",
+    bubbles: true,
+    cancelable: true,
+  });
+  document.dispatchEvent(event);
+  return true;
+}
+
+function readShareIds(): string[] {
+  try {
+    return (window.localStorage.getItem(SHARE_SETTINGS_KEY) ?? "")
+      .split(/[\s,，;；]+/)
+      .map((id) => id.replace(/^@/, "").trim().toLowerCase())
+      .filter((id) => /^[\w.-]{2,30}$/.test(id));
+  } catch {
+    return [];
+  }
+}
+
+function writeShareIds(value: string): boolean {
+  const ids = [...new Set(value.split(/[\s,，;；]+/)
+    .map((id) => id.replace(/^@/, "").trim().toLowerCase())
+    .filter((id) => /^[\w.-]{2,30}$/.test(id)))];
+  try {
+    window.localStorage.setItem(SHARE_SETTINGS_KEY, ids.join(","));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function findActions(root: ParentNode): ActionElements | null {
@@ -167,19 +208,62 @@ function styleButton(): void {
     .${BUTTON_CLASS}-recent__title{flex-basis:100%;margin:0 2px 2px;opacity:.72;font-size:12px}
     .${BUTTON_CLASS}-recent__friend{max-width:140px;padding:6px 10px;border:0;border-radius:999px;background:#8882;color:inherit;font:inherit;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .${BUTTON_CLASS}-recent__friend:hover,.${BUTTON_CLASS}-recent__friend:focus-visible{background:#fe2c55;color:#fff}
+    .${BUTTON_CLASS}-share-settings{display:flex;flex-wrap:wrap;gap:6px;padding:10px;border-block-end:1px solid #8884;font:13px/1.4 system-ui,sans-serif}
+    .${BUTTON_CLASS}-share-settings__hint{flex-basis:100%;margin:0;opacity:.75;font-size:12px}
+    .${BUTTON_CLASS}-share-settings__input{flex:1;min-width:160px;padding:7px 9px;border:1px solid #8888;border-radius:6px;background:#fff;color:#222;font:inherit}
+    .${BUTTON_CLASS}-share-settings__save{padding:7px 12px;border:0;border-radius:6px;background:#fe2c55;color:#fff;font:inherit;cursor:pointer}
+    .${BUTTON_CLASS}-share-settings__status{flex-basis:100%;margin:0;color:#ffd76e}
   `;
   (document.head ?? document.documentElement).append(style);
 }
 
 function shareWithRecentFriend(share: HTMLElement): void {
   share.click();
+  let autoShareStarted = false;
   const observer = new MutationObserver(renderRecentContacts);
   const timer = window.setTimeout(() => observer.disconnect(), 10_000);
   function renderRecentContacts(): void {
     const panelRoot = document.querySelector<HTMLElement>('[data-e2e="video-share-container"]');
-    if (!panelRoot || panelRoot.querySelector(`[${RECENT_ATTRIBUTE}]`)) return;
+    if (!panelRoot) return;
+    renderShareSettings(panelRoot);
     const contacts = findRecentContacts(panelRoot);
-    if (contacts.length === 0) return;
+    const configuredIds = readShareIds();
+    if (configuredIds.length > 0 && !autoShareStarted && panelRoot.dataset["yokoAutoShareAttempted"] !== "true") {
+      const matches = contacts.filter((contact) => contact.douyinId !== null && configuredIds.includes(contact.douyinId));
+      if (matches.length > 0) {
+        const sharePanel = panelRoot;
+        autoShareStarted = true;
+        sharePanel.dataset["yokoAutoShareAttempted"] = "true";
+        for (const match of matches) match.element.click();
+        const sendObserver = new MutationObserver(sendToSelectedContacts);
+        const sendTimer = window.setTimeout(() => {
+          sendObserver.disconnect();
+          const status = sharePanel.querySelector<HTMLElement>(`.${BUTTON_CLASS}-share-settings__status`);
+          if (status) status.textContent = "已选择匹配好友，请在抖音原生面板完成发送";
+        }, 5000);
+        function sendToSelectedContacts(): void {
+          const send = sharePanel.querySelector<HTMLElement>(
+            '[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]',
+          );
+          if (!send || sharePanel.dataset["yokoShareSent"] === "true") return;
+          sharePanel.dataset["yokoShareSent"] = "true";
+          sendObserver.disconnect();
+          window.clearTimeout(sendTimer);
+          send.click();
+          const status = sharePanel.querySelector<HTMLElement>(`.${BUTTON_CLASS}-share-settings__status`);
+          const ids = matches.map((match) => match.douyinId).join("、");
+          if (status) status.textContent = `已向抖音号 ${ids} 发送`;
+        }
+        sendObserver.observe(panelRoot, { childList: true, subtree: true });
+        sendToSelectedContacts();
+        return;
+      }
+      if (contacts.length > 0) {
+        const status = panelRoot.querySelector<HTMLElement>(`.${BUTTON_CLASS}-share-settings__status`);
+        if (status) status.textContent = "未找到匹配的抖音号；未自动发送，请使用原生分享选项。";
+      }
+    }
+    if (contacts.length === 0 || panelRoot.querySelector(`[${RECENT_ATTRIBUTE}]`)) return;
     const panel = document.createElement("div");
     panel.className = `${BUTTON_CLASS}-recent`;
     panel.setAttribute(RECENT_ATTRIBUTE, "");
@@ -204,6 +288,36 @@ function shareWithRecentFriend(share: HTMLElement): void {
   }
   observer.observe(document.documentElement, { childList: true, subtree: true });
   renderRecentContacts();
+}
+
+function renderShareSettings(panelRoot: HTMLElement): void {
+  if (panelRoot.querySelector(`.${BUTTON_CLASS}-share-settings`)) return;
+  const settings = document.createElement("form");
+  settings.className = `${BUTTON_CLASS}-share-settings`;
+  const hint = document.createElement("p");
+  hint.className = `${BUTTON_CLASS}-share-settings__hint`;
+  hint.textContent = "自动分享抖音号（多个账号用逗号分隔）";
+  const input = document.createElement("input");
+  input.className = `${BUTTON_CLASS}-share-settings__input`;
+  input.type = "text";
+  input.autocomplete = "off";
+  input.placeholder = "例如：douyin_id_123";
+  input.value = readShareIds().join(", ");
+  input.setAttribute("aria-label", "自动分享的抖音号");
+  const save = document.createElement("button");
+  save.className = `${BUTTON_CLASS}-share-settings__save`;
+  save.type = "submit";
+  save.textContent = "保存";
+  const status = document.createElement("p");
+  status.className = `${BUTTON_CLASS}-share-settings__status`;
+  settings.append(hint, input, save, status);
+  settings.addEventListener("submit", (event) => {
+    event.preventDefault();
+    status.textContent = writeShareIds(input.value)
+      ? "设置已保存；下次打开分享面板时自动匹配并发送。"
+      : "保存失败，请检查浏览器的站点存储设置。";
+  });
+  panelRoot.prepend(settings);
 }
 
 function nearestVideoRoot(element: HTMLElement): Element {
@@ -249,26 +363,30 @@ function installFor(actions: ActionElements): void {
   if (completedVideos.has(videoRoot)) button.classList.add(ACTIVE_CLASS);
   button.addEventListener("click", () => {
     const currentActions = findActions(document) ?? actions;
+    let recommendTriggered = false;
     for (const action of actionNames) {
       const element = currentActions[action];
-      if (!element) continue;
-      if (action === "share") {
+      if (action === "recommend") {
+        recommendTriggered = triggerRecommendShortcut();
+      } else if (!element) {
+        continue;
+      } else if (action === "share") {
         shareWithRecentFriend(element);
       } else if (!isActive(element, action)) {
         element.click();
       }
     }
-    if (currentActions.recommend) {
+    if (recommendTriggered) {
       completedVideos.add(videoRoot);
       button.classList.remove(`${BUTTON_CLASS}--partial`);
       button.classList.add(ACTIVE_CLASS);
-      button.title = "已执行点赞、推荐、收藏、分享";
-      button.setAttribute("aria-label", "已执行一键四连：点赞、推荐、收藏、分享");
+      button.title = "已执行点赞、P键推荐、收藏、分享";
+      button.setAttribute("aria-label", "已执行一键四连：点赞、P键推荐、收藏、分享");
     } else {
       button.classList.remove(ACTIVE_CLASS);
       button.classList.add(`${BUTTON_CLASS}--partial`);
-      button.title = "当前网页版没有可用的推荐控件，未完成四连";
-      button.setAttribute("aria-label", "未完成四连：当前网页版没有可用的推荐控件");
+      button.title = "推荐未执行：请先退出输入框后重试";
+      button.setAttribute("aria-label", "未完成四连：推荐快捷键未执行");
     }
   });
   actionBar.insertBefore(button, likeWrapper);

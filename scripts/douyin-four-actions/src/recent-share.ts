@@ -1,5 +1,6 @@
 export interface RecentContact {
   readonly key: string;
+  readonly douyinId: string | null;
   readonly element: HTMLElement;
 }
 
@@ -14,6 +15,17 @@ function contactLabel(element: HTMLElement): string {
     element.textContent,
   ];
   return labels.map((label) => label?.replace(/\s+/g, " ").trim() ?? "").find(Boolean) ?? "";
+}
+
+function contactDouyinId(element: HTMLElement): string | null {
+  const dataId = element.getAttribute("data-douyin-id");
+  if (dataId && /^[\w.-]{2,30}$/.test(dataId)) return dataId.toLowerCase();
+  const text = [
+    element.textContent,
+    element.querySelector<HTMLElement>("a[href]")?.getAttribute("href"),
+  ].filter(Boolean).join(" ");
+  const explicitId = text.match(/(?:抖音号\s*[:：]\s*|@)([\w.-]{2,30})/i)?.[1];
+  return explicitId?.toLowerCase() ?? null;
 }
 
 /**
@@ -35,7 +47,7 @@ export function findRecentContacts(root: ParentNode, limit = 6): RecentContact[]
     const key = label || element.outerHTML.slice(0, 160);
     if (!key || SKIP_LABEL.test(label) || seen.has(key)) continue;
     seen.add(key);
-    contacts.push({ key, element });
+    contacts.push({ key, douyinId: contactDouyinId(element), element });
     if (contacts.length === limit) break;
   }
   return contacts;
