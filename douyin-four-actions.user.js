@@ -45,7 +45,9 @@
   function findRecentContacts(root, limit = 6) {
     const contacts = [];
     const seen = /* @__PURE__ */ new Set();
-    for (const element of root.querySelectorAll(CONTACT_SELECTOR)) {
+    const sharePanel = root instanceof Document ? root.querySelector('[data-e2e="video-share-container"]') : root;
+    if (!sharePanel) return contacts;
+    for (const element of sharePanel.querySelectorAll(CONTACT_SELECTOR)) {
       if (element.closest("[data-yoko-recent-friends]")) continue;
       const hasAvatar = element.querySelector("img,[class*='avatar'],[class*='Avatar']") !== null;
       if (!hasAvatar) continue;
@@ -90,38 +92,40 @@
     return LABELS[action].some((term) => label.includes(normalize(term)));
   }
   function findActions(root) {
-    const matches = {};
     const douyinActions = {
       like: '[data-e2e="video-player-digg"]',
       recommend: '[data-e2e="video-player-recommend"]',
       favorite: '[data-e2e="video-player-collect"]',
       share: '[data-e2e="video-player-share"]'
     };
-    for (const action of actionNames) {
-      const element = root.querySelector(douyinActions[action]);
-      if (element) matches[action] = element;
-    }
-    const candidates = root.querySelectorAll(
-      'button,[role="button"],[data-e2e],[aria-label],[title]'
-    );
-    for (const element of candidates) {
-      if (element.closest(`.${BUTTON_CLASS}`)) continue;
-      for (const action of actionNames) {
-        if (matches[action] === void 0 && matchesAction(element, action)) {
-          matches[action] = element;
+    const likeElements = [...root.querySelectorAll(douyinActions.like)];
+    const candidates = likeElements.map((like) => {
+      const actionBar = like.parentElement?.parentElement;
+      const activeVideo = like.closest('[data-e2e="feed-active-video"], [data-e2e="sliderVideo"]');
+      const hidden = like.closest('[hidden], [aria-hidden="true"], [style*="display: none"], [style*="visibility: hidden"]') !== null;
+      return { like, actionBar, activeVideo, hidden };
+    }).filter((candidate) => candidate.actionBar && !candidate.hidden).sort((left, right) => Number(right.activeVideo !== null) - Number(left.activeVideo !== null));
+    for (const candidate of candidates) {
+      const matches = {};
+      matches.like = candidate.like;
+      for (const action of actionNames.slice(1)) {
+        const element = candidate.actionBar?.querySelector(douyinActions[action]);
+        if (element) matches[action] = element;
+      }
+      const fallbackCandidates = candidate.actionBar?.querySelectorAll(
+        'button,[role="button"],[data-e2e],[aria-label],[title]'
+      ) ?? [];
+      for (const element of fallbackCandidates) {
+        if (element.closest(`.${BUTTON_CLASS}`)) continue;
+        for (const action of actionNames.slice(1)) {
+          if (matches[action] === void 0 && matchesAction(element, action)) {
+            matches[action] = element;
+          }
         }
       }
+      if (matches.like) return matches;
     }
-    const like = matches.like;
-    if (!like) return null;
-    const actionBar = like.parentElement?.parentElement;
-    if (actionBar) {
-      for (const action of actionNames) {
-        const element = matches[action];
-        if (element && !actionBar.contains(element)) delete matches[action];
-      }
-    }
-    return matches;
+    return null;
   }
   function countFor(element) {
     const explicit = element.querySelector(
@@ -141,17 +145,16 @@
   function createIcon() {
     const namespace = "http://www.w3.org/2000/svg";
     const icon = document.createElementNS(namespace, "svg");
-    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("viewBox", "0 0 28 28");
     icon.setAttribute("aria-hidden", "true");
     icon.setAttribute("class", `${BUTTON_CLASS}__icon`);
-    const path = document.createElementNS(namespace, "path");
-    path.setAttribute("d", "M12 21s-8.5-5.2-8.5-11.1A4.9 4.9 0 0 1 12 7.2a4.9 4.9 0 0 1 8.5 2.7C20.5 15.8 12 21 12 21Z");
-    path.setAttribute("fill", "none");
-    path.setAttribute("stroke", "currentColor");
-    path.setAttribute("stroke-width", "1.8");
-    path.setAttribute("stroke-linecap", "round");
-    path.setAttribute("stroke-linejoin", "round");
-    icon.append(path);
+    icon.setAttribute("fill", "currentColor");
+    for (const data of ["M4 3h8v8H4zM16 3h8v8h-8zM4 15h8v8H4zM16 15h8v8h-8z", "M7 5h2v4H7zM19 5h2v4h-2zM7 17h2v4H7zM19 17h2v4h-2z"]) {
+      const path = document.createElementNS(namespace, "path");
+      path.setAttribute("d", data);
+      path.setAttribute("fill-rule", "evenodd");
+      icon.append(path);
+    }
     return icon;
   }
   function styleButton() {
@@ -159,42 +162,34 @@
     const style = document.createElement("style");
     style.id = `${BUTTON_CLASS}-style`;
     style.textContent = `
-    .${BUTTON_CLASS}{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:0;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer}
-    .${BUTTON_CLASS}__icon{display:block;width:28px;height:28px;overflow:visible}
+    .${BUTTON_CLASS}{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:48px;min-height:52px;padding:0;border:0;border-radius:0;background:transparent;color:#fff;font:inherit;text-shadow:0 1px 4px #000b;cursor:pointer}
+    .${BUTTON_CLASS}__icon{display:block;width:28px;height:28px;overflow:visible;filter:drop-shadow(0 1px 2px #0009)}
     .${BUTTON_CLASS}__count{font-size:12px;line-height:16px;white-space:nowrap}
-    .${BUTTON_CLASS}--active{color:#fe2c55}
-    .${BUTTON_CLASS}--active .${BUTTON_CLASS}__icon path{fill:currentColor}
-    .${BUTTON_CLASS}:focus-visible{outline:2px solid currentColor;outline-offset:3px;border-radius:4px}
-    .${BUTTON_CLASS}-recent{position:fixed;z-index:2147483647;left:50%;bottom:24px;transform:translateX(-50%);display:flex;flex-wrap:wrap;justify-content:center;gap:6px;max-width:min(92vw,560px);padding:10px;border-radius:14px;background:#161823;color:#fff;box-shadow:0 8px 28px #0008;font:13px/1.4 system-ui,sans-serif}
-    .${BUTTON_CLASS}-recent__title{flex-basis:100%;margin:0 2px 2px;color:#ffffffb3;font-size:12px}
-    .${BUTTON_CLASS}-recent__friend{max-width:140px;padding:6px 10px;border:0;border-radius:999px;background:#ffffff1a;color:inherit;font:inherit;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .${BUTTON_CLASS}-recent__friend:hover,.${BUTTON_CLASS}-recent__friend:focus-visible{background:#fe2c55}
+    .${BUTTON_CLASS}--active{color:#fff;filter:brightness(1.2)}
+    .${BUTTON_CLASS}--active .${BUTTON_CLASS}__icon{filter:drop-shadow(0 0 4px #fff)}
+    .${BUTTON_CLASS}:focus-visible{outline:2px solid #fff;outline-offset:3px;border-radius:4px}
+    .${BUTTON_CLASS}-recent{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px;border-block-end:1px solid #8884;color:inherit;font:13px/1.4 system-ui,sans-serif}
+    .${BUTTON_CLASS}-recent__title{flex-basis:100%;margin:0 2px 2px;opacity:.72;font-size:12px}
+    .${BUTTON_CLASS}-recent__friend{max-width:140px;padding:6px 10px;border:0;border-radius:999px;background:#8882;color:inherit;font:inherit;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .${BUTTON_CLASS}-recent__friend:hover,.${BUTTON_CLASS}-recent__friend:focus-visible{background:#fe2c55;color:#fff}
   `;
     (document.head ?? document.documentElement).append(style);
   }
   function shareWithRecentFriend(share) {
     share.click();
-    let tries = 0;
-    const timer = window.setInterval(() => {
-      tries += 1;
-      const strip = document.querySelector(`[${RECENT_ATTRIBUTE}]`);
-      const contacts = findRecentContacts(document);
-      if (strip !== null && contacts.length > 0) {
-        window.clearInterval(timer);
-        return;
-      }
-      if (tries > 30) {
-        window.clearInterval(timer);
-        strip?.remove();
-        return;
-      }
-      if (strip !== null || contacts.length === 0) return;
+    const observer = new MutationObserver(renderRecentContacts);
+    const timer = window.setTimeout(() => observer.disconnect(), 1e4);
+    function renderRecentContacts() {
+      const panelRoot = document.querySelector('[data-e2e="video-share-container"]');
+      if (!panelRoot || panelRoot.querySelector(`[${RECENT_ATTRIBUTE}]`)) return;
+      const contacts = findRecentContacts(panelRoot);
+      if (contacts.length === 0) return;
       const panel = document.createElement("div");
       panel.className = `${BUTTON_CLASS}-recent`;
       panel.setAttribute(RECENT_ATTRIBUTE, "");
       const title = document.createElement("p");
       title.className = `${BUTTON_CLASS}-recent__title`;
-      title.textContent = "最近好友 · 直接分享";
+      title.textContent = "最近分享 · 选择好友";
       panel.append(title);
       for (const contact of contacts) {
         const friend = document.createElement("button");
@@ -207,17 +202,12 @@
         });
         panel.append(friend);
       }
-      document.body.append(panel);
-      window.clearInterval(timer);
-      const close = () => {
-        if (panel.isConnected) panel.remove();
-        document.removeEventListener("pointerdown", onPointerDown, true);
-      };
-      const onPointerDown = (event) => {
-        if (!panel.contains(event.target)) close();
-      };
-      document.addEventListener("pointerdown", onPointerDown, true);
-    }, 200);
+      panelRoot.prepend(panel);
+      observer.disconnect();
+      window.clearTimeout(timer);
+    }
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    renderRecentContacts();
   }
   function nearestVideoRoot(element) {
     return element.closest(
@@ -277,7 +267,13 @@
   function start() {
     scan();
     const observer = new MutationObserver(scan);
-    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["aria-hidden", "class", "data-e2e", "hidden", "style"]
+    });
   }
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", start, { once: true });
