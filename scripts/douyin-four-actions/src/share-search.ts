@@ -58,14 +58,18 @@ export async function resolveShareAccount(douyinId: string, signal: AbortSignal)
       const secUid = user["sec_uid"];
       const nickname = user["nickname"];
       const userId = user["uid"] ?? user["user_id"];
+      const stableUserId = typeof userId === "string" && userId.trim() ? userId.trim()
+        : typeof userId === "number" && Number.isSafeInteger(userId) && userId >= 0 ? String(userId) : null;
       if (!validAccount(account) || typeof secUid !== "string" || !secUid
         || typeof nickname !== "string" || !nickname.trim()) return [];
       return account.toLowerCase() === douyinId.toLowerCase()
-        ? [{ douyinId: account.toLowerCase(), secUid, userId: typeof userId === "string" || typeof userId === "number" ? String(userId) : null, nickname: nickname.trim() }]
+        ? [{ douyinId: account.toLowerCase(), secUid, userId: stableUserId, nickname: nickname.trim() }]
         : [];
     });
     const identities = new Set(matches.map((match) => match.secUid));
-    return matches.length === 1 && identities.size === 1 ? matches[0] : null;
+    const userIds = new Set(matches.flatMap((match) => match.userId ? [match.userId] : []));
+    if (identities.size !== 1 || userIds.size > 1) return null;
+    return matches.find((match) => match.userId) ?? matches[0] ?? null;
   } catch {
     return null;
   } finally {

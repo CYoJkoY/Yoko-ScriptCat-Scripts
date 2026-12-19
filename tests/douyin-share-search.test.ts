@@ -86,6 +86,89 @@ function searchablePanel(accounts = Array.from({ length: 8 }, (_, index) => `fri
 }
 
 describe("native recipient search", () => {
+  it("clears a stale nickname filter and verifies Vicky94677 by UID in the full list", async () => {
+    const page = searchablePanel(["vicky94677"]);
+    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ status_code: 0, user_list: [{ user_info: {
+      unique_id: "Vicky94677", sec_uid: "sec_vicky94677", uid: "uid_vicky94677", nickname: "过期昵称",
+    } }] })));
+    page.setResults((query) => query === "" ? ["vicky94677"] : []);
+    const hideProfiles = (): void => {
+      for (const row of page.results.children) {
+        Object.defineProperty(row, "__reactProps$fixture", { configurable: true, value: {} });
+        row.querySelector("a")!.removeAttribute("href");
+      }
+    };
+    const observer = new MutationObserver(hideProfiles);
+    observer.observe(page.results, { childList: true });
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(6000);
+    controller.abort();
+    const result = await pending;
+    observer.disconnect();
+    expect(result.status, result.message).toBe("sent");
+    expect(page.sent).toEqual(["vicky94677"]);
+    expect(page.searched).toEqual(["过期昵称", ""]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(page.openedProfile).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("traverses the full virtualized list even when the panel has a search input", async () => {
+    const page = searchablePanel(["vicky94677"]);
+    page.results.style.overflowY = "auto";
+    Object.defineProperties(page.results, {
+      clientHeight: { value: 200 },
+      scrollHeight: { value: 800 },
+    });
+    page.setResults((query) => query === "" ? ["unrelated_0"] : []);
+    page.results.addEventListener("scroll", () => {
+      page.render(page.results.scrollTop >= 320 ? ["vicky94677"] : ["unrelated_0"]);
+    });
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(6000);
+    controller.abort();
+    const result = await pending;
+    expect(result.status, result.message).toBe("sent");
+    expect(page.sent).toEqual(["vicky94677"]);
+    expect(page.searched).toEqual(["nick_vicky94677", ""]);
+    expect(page.results.scrollTop).toBeGreaterThanOrEqual(320);
+    expect(page.openedProfile).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("gives nickname filtering its own wait after a slow account lookup", async () => {
+    const page = searchablePanel(["vicky94677"]);
+    page.setSearchDelay(1500);
+    vi.mocked(fetch).mockImplementation(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 1200));
+      return new Response(JSON.stringify({ status_code: 0, user_list: [{ user_info: {
+        unique_id: "Vicky94677", sec_uid: "sec_vicky94677", uid: "uid_vicky94677", nickname: "nick_vicky94677",
+      } }] }));
+    });
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(6000);
+    controller.abort();
+    const result = await pending;
+    expect(result.status, result.message).toBe("sent");
+    expect(page.sent).toEqual(["vicky94677"]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("never substitutes a same-name account when falling back to the full list", async () => {
+    const page = searchablePanel(["vicky94677"]);
+    page.setResults((query) => query === "" ? ["different_99"] : []);
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(11_000);
+    const result = await pending;
+    expect(result.status).toBe("failed");
+    expect(page.searched).toEqual(["nick_vicky94677", ""]);
+    expect(page.sent).toEqual([]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(page.openedProfile).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("sends eight UID-only same-name rows without filtering or fetching unrelated profiles", async () => {
     const page = searchablePanel();
     page.hideIds();
@@ -206,6 +289,31 @@ describe("native recipient search", () => {
       { user_info: { unique_id: "friend_0", sec_uid: "sec_b", nickname: "B" } },
     ] })));
     expect(await resolveShareAccount("friend_0", controller.signal)).toBeNull();
+  });
+
+  it("deduplicates search entries for the same exact account", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ status_code: 0, user_list: [
+      { user_info: { unique_id: "Vicky94677", sec_uid: "sec_vicky", nickname: "旧昵称" } },
+      { user_info: { unique_id: "Vicky94677", sec_uid: "sec_vicky", uid: "1234567890123456789", nickname: "新昵称" } },
+    ] })));
+    expect(await resolveShareAccount("vicky94677", controller.signal)).toEqual({
+      douyinId: "vicky94677", secUid: "sec_vicky", userId: "1234567890123456789", nickname: "新昵称",
+    });
+  });
+
+  it("rejects conflicting UIDs even when duplicate search entries share a sec_uid", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ status_code: 0, user_list: [
+      { user_info: { unique_id: "Vicky94677", sec_uid: "sec_vicky", uid: "123", nickname: "好友" } },
+      { user_info: { unique_id: "Vicky94677", sec_uid: "sec_vicky", uid: "456", nickname: "好友" } },
+    ] })));
+    expect(await resolveShareAccount("vicky94677", controller.signal)).toBeNull();
+  });
+
+  it("does not use a rounded numeric UID as an exact identity", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('{"status_code":0,"user_list":[{"user_info":{"unique_id":"Vicky94677","sec_uid":"sec_vicky","uid":1234567890123456789,"nickname":"好友"}}]}'));
+    expect(await resolveShareAccount("vicky94677", controller.signal)).toEqual({
+      douyinId: "vicky94677", secUid: "sec_vicky", userId: null, nickname: "好友",
+    });
   });
 
   it("continues with later recipients when one search result is unavailable", async () => {
