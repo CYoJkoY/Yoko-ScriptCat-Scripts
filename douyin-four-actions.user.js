@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.6.1
+// @version      1.6.2
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示点赞、收藏、分享计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
@@ -53,8 +53,8 @@
   function validAccount(value) {
     return typeof value === "string" && /^[\w.-]{2,30}$/.test(value);
   }
-  async function resolveShareAccount(douyinId, signal) {
-    if (signal.aborted) return null;
+  async function lookupShareAccount(douyinId, signal) {
+    if (signal.aborted) return { status: "unavailable" };
     const url = new URL("/aweme/v1/web/discover/search/", location.origin);
     url.search = new URLSearchParams({
       device_platform: "webapp",
@@ -81,27 +81,30 @@
     signal.addEventListener("abort", abort, { once: true });
     try {
       const response = await Promise.race([fetch(url, { credentials: "same-origin", signal: request.signal }), interrupted]);
-      if (!response?.ok) return null;
+      if (!response?.ok) return { status: "unavailable" };
       const data = await Promise.race([response.json(), interrupted]);
-      if (!data) return null;
-      if (data.status_code !== void 0 && data.status_code !== 0) return null;
+      if (!data) return { status: "unavailable" };
+      if (data.status_msg === "blocked") return { status: "blocked" };
+      if (data.status_code !== void 0 && data.status_code !== 0) return { status: "unavailable" };
       const matches = (data.user_list ?? []).flatMap((item) => {
         const user = item.user_info;
         if (!user) return [];
-        const account = user["unique_id"] || user["short_id"];
+        const account2 = user["unique_id"] || user["short_id"];
         const secUid = user["sec_uid"];
         const nickname = user["nickname"];
         const userId = user["uid"] ?? user["user_id"];
         const stableUserId = typeof userId === "string" && userId.trim() ? userId.trim() : typeof userId === "number" && Number.isSafeInteger(userId) && userId >= 0 ? String(userId) : null;
-        if (!validAccount(account) || typeof secUid !== "string" || !secUid || typeof nickname !== "string" || !nickname.trim()) return [];
-        return account.toLowerCase() === douyinId.toLowerCase() ? [{ douyinId: account.toLowerCase(), secUid, userId: stableUserId, nickname: nickname.trim() }] : [];
+        if (!validAccount(account2) || typeof secUid !== "string" || !secUid || typeof nickname !== "string" || !nickname.trim()) return [];
+        return account2.toLowerCase() === douyinId.toLowerCase() ? [{ douyinId: account2.toLowerCase(), secUid, userId: stableUserId, nickname: nickname.trim() }] : [];
       });
       const identities = new Set(matches.map((match) => match.secUid));
       const userIds = new Set(matches.flatMap((match) => match.userId ? [match.userId] : []));
-      if (identities.size !== 1 || userIds.size > 1) return null;
-      return matches.find((match) => match.userId) ?? matches[0] ?? null;
+      if (identities.size > 1 || userIds.size > 1) return { status: "ambiguous" };
+      const account = matches.find((match) => match.userId) ?? matches[0];
+      if (!account) return { status: "empty" };
+      return { account, status: "resolved" };
     } catch {
-      return null;
+      return { status: "unavailable" };
     } finally {
       window.clearTimeout(timeout);
       signal.removeEventListener("abort", abort);
@@ -346,6 +349,12 @@
   var TARGET_TIMEOUT_MS = 1e4;
   var LIST_PATIENCE_MS = 15e3;
   var NICKNAME_PATIENCE_MS = 1800;
+  var LOOKUP_REASONS = {
+    ambiguous: "搜索结果身份不唯一",
+    blocked: "账号搜索被抖音拦截，请完成页面验证后重试",
+    empty: "账号搜索没有返回该抖音号",
+    unavailable: "账号搜索请求失败"
+  };
   function installBackgroundStyle() {
     if (document.getElementById(`${PENDING_CLASS}-style`)) return;
     const style = document.createElement("style");
@@ -399,6 +408,7 @@
       const lookup = new AbortController();
       const resolvedAccounts = /* @__PURE__ */ new Map();
       const accountRequests = /* @__PURE__ */ new Map();
+      const lookupReasons = /* @__PURE__ */ new Map();
       const verifiedIds = /* @__PURE__ */ new Map();
       const verifiedUserIds = /* @__PURE__ */ new Map();
       const confirmedIds = /* @__PURE__ */ new Set();
@@ -428,9 +438,14 @@
       function accountFor(id) {
         const existing = accountRequests.get(id);
         if (existing) return existing;
-        const request = resolveShareAccount(id, lookup.signal).then((account) => {
-          if (account) resolvedAccounts.set(id, account);
-          return account;
+        const request = lookupShareAccount(id, lookup.signal).then((result) => {
+          if (result.status === "resolved") {
+            resolvedAccounts.set(id, result.account);
+            lookupReasons.delete(id);
+            return result.account;
+          }
+          lookupReasons.set(id, LOOKUP_REASONS[result.status]);
+          return null;
         });
         accountRequests.set(id, request);
         return request;
@@ -505,7 +520,7 @@
         deadlineTimer = window.setTimeout(() => {
           if (waiting || finished) return;
           const id = ids[next];
-          recordFailure(id, resolvedAccounts.has(id) ? "分享面板中未找到唯一好友" : "无法解析该抖音号，且面板中无唯一身份匹配");
+          recordFailure(id, resolvedAccounts.has(id) ? "分享面板中未找到唯一好友" : `无法解析该抖音号（${lookupReasons.get(id) ?? "尚未返回搜索结果"}），且面板中无唯一身份匹配`);
           next++;
           targetStage = "";
           void Promise.resolve().then(processPanel);
