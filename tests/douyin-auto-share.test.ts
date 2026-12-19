@@ -119,7 +119,7 @@ describe("background native sharing", () => {
   it("reports submitted instead of success when the native site does not acknowledge sending", async () => {
     const { share, sendClick } = fixture(["unique_88"], "");
     const pending = autoShare(share, ["unique_88"], controller.signal, () => true);
-    await vi.advanceTimersByTimeAsync(3000);
+    await vi.advanceTimersByTimeAsync(600);
     expect((await pending).status).toBe("submitted");
     expect(sendClick).toHaveBeenCalledTimes(1);
   });
@@ -413,7 +413,8 @@ describe("current native share layout", () => {
     const { share, panel, sends } = floatingPanel();
     panel.children[2].querySelector("button")!.disabled = true;
     const pending = autoShare(share, ["first_88", "second_99"], controller.signal, () => true);
-    await vi.advanceTimersByTimeAsync(8000);
+    await vi.advanceTimersByTimeAsync(46_000);
+    expect(vi.getTimerCount()).toBe(0);
     const result = await pending;
     expect(result.status).toBe("submitted");
     expect(result.message).toContain("1/2");
@@ -469,7 +470,7 @@ describe("current native share layout", () => {
       expect(sends.map((send) => send.mock.calls.length)).toEqual([1, 1, 1, 0, 0]);
       expect(refreshedSend).not.toHaveBeenCalled();
       if (scenario === "cancelled") controller.abort();
-      await vi.advanceTimersByTimeAsync(8000);
+      await vi.advanceTimersByTimeAsync(scenario === "cancelled" ? 8000 : 46_000);
       const result = await pending;
 
       expect(sends.map((send) => send.mock.calls.length)).toEqual([1, 1, 1, 0, 0]);
@@ -492,6 +493,29 @@ describe("current native share layout", () => {
     finishLookup(new Response(JSON.stringify({ status_code: 0, user: { sec_uid: "sec_0", unique_id: "first_88" } })));
     await vi.advanceTimersByTimeAsync(9000);
     expect(sends[0]).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps waiting for a slow list refresh instead of giving up after eight seconds", async () => {
+    const ids = ["first_88", "second_99", "third_10", "fourth_11"];
+    const { share, panel, sends } = floatingPanel(ids);
+    const fourth = panel.children[4];
+    const refreshed = fourth.cloneNode(true) as HTMLElement;
+    const refreshedButton = refreshed.querySelector("button")!;
+    const refreshedSend = vi.fn(() => { refreshedButton.textContent = "已分享"; });
+    refreshedButton.addEventListener("click", refreshedSend);
+    Object.defineProperty(refreshed, "__reactProps$fixture", { value: { user: { sec_uid: "sec_3", unique_id: "fourth_11" } } });
+    sends[2].mockImplementation(() => {
+      fourth.remove();
+      window.setTimeout(() => panel.prepend(refreshed), 12_000);
+    });
+
+    const pending = autoShare(share, ids, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(13_000);
+    const result = await pending;
+
+    expect(refreshedSend).toHaveBeenCalledTimes(1);
+    expect(result.status, result.message).toBe("submitted");
     expect(vi.getTimerCount()).toBe(0);
   });
 });
