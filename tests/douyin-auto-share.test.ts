@@ -518,4 +518,23 @@ describe("current native share layout", () => {
     expect(result.status, result.message).toBe("submitted");
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("reopens a closed native panel after the third share and finishes the remaining accounts once", async () => {
+    const ids = ["first_88", "second_99", "third_10", "fourth_11", "fifth_12"];
+    const { share, panel, sends } = floatingPanel(ids);
+    const opened = vi.fn();
+    share.addEventListener("mouseover", opened);
+    const fourth = panel.children[4].querySelector("button")!;
+    sends[2].mockImplementation(() => {
+      panel.children[3].querySelector("button")!.textContent = "已分享";
+      panel.remove();
+    });
+    const pending = autoShare(share, ids, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(46_000);
+    expect((await pending).status).toBe("sent");
+    expect(opened).toHaveBeenCalledTimes(2);
+    expect(sends.map((send) => send.mock.calls.length)).toEqual([1, 1, 1, 1, 1]);
+    expect(fourth.textContent).toBe("已分享");
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

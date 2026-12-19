@@ -1,9 +1,9 @@
-const COUNT_PATTERN = /(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?\s*(?:万|亿|千|k|m)?)/gi;
+const COUNT_PATTERN = /^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:万|亿|千|k|m)?$/i;
 
 export function parseCount(text: string): number | null {
-  const match = text.match(COUNT_PATTERN)?.at(-1)?.replace(/\s/g, "");
-  if (match === undefined) return null;
-  const normalized = match.toLowerCase().replace(/,/g, "");
+  const trimmed = text.trim();
+  if (!COUNT_PATTERN.test(trimmed)) return null;
+  const normalized = trimmed.toLowerCase().replace(/[\s,]/g, "");
   const amount = Number.parseFloat(normalized);
   if (!Number.isFinite(amount)) return null;
   if (normalized.endsWith("亿")) return Math.round(amount * 100_000_000);

@@ -18,6 +18,8 @@ const actionNames = Object.keys(LABELS) as ActionName[];
 const completedVideos = new WeakSet<Element>();
 let sharing: AbortController | null = null;
 const ACTIVE_VIDEO_SELECTOR = '[data-e2e="feed-active-video"], [data-e2e="sliderVideo"]';
+const COUNT_SELECTOR = '[data-e2e*="count" i],[class*="count" i]';
+const HIDDEN_SELECTOR = '[hidden],[aria-hidden="true"],[style*="display: none"],[style*="visibility: hidden"]';
 
 export function isSameVideo(currentLike: HTMLElement | undefined, originalVideo: Element | null): boolean {
   if (!currentLike) return false;
@@ -56,13 +58,14 @@ const RECOMMEND_EXCLUDE = /相关|不感兴趣|减少|举报|推荐给|更多/;
 function isRecommendControl(element: HTMLElement): boolean {
   if (element.closest(`.${BUTTON_CLASS}`) || element.closest("a[href]")) return false;
   if (/guide/i.test(element.dataset["e2e"] ?? "")) return false;
-  const label = normalize([
+  return [
     element.getAttribute("aria-label"),
     element.getAttribute("title"),
     element.textContent,
-  ].filter(Boolean).join(" "));
-  if (!label || label.length > 24 || RECOMMEND_EXCLUDE.test(label)) return false;
-  return /^(?:已)?推荐(?:\d[\d.万亿]*)?$/.test(label) || label === "recommend";
+  ].some((label) => {
+    if (!label || RECOMMEND_EXCLUDE.test(label)) return false;
+    return /^(?:(?:已)?推荐|recommend)(?:[\s:：]*\d[\d,.]*(?:\s*[万亿千km])?)?$/i.test(label.trim());
+  });
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -111,18 +114,17 @@ function findActions(root: ParentNode): ActionElements | null {
     for (const element of fallbackCandidates) {
       if (element.closest(`.${BUTTON_CLASS}`)) continue;
       for (const action of actionNames.slice(1)) {
-        if (matches[action] === undefined && matchesAction(element, action)) {
+        if (matches[action] === undefined && (action === "recommend" ? isRecommendControl(element) : matchesAction(element, action))) {
           matches[action] = element;
         }
       }
     }
     if (matches.recommend === undefined && candidate.activeVideo) {
-      const recommendationCandidates = [
+      const recommendation = candidate.activeVideo.querySelector<HTMLElement>(douyinActions.recommend) ?? [
         ...candidate.activeVideo.querySelectorAll<HTMLElement>(
           'button,[role="button"],[data-e2e],[aria-label],[title]',
         ),
-      ].filter(isRecommendControl);
-      const recommendation = recommendationCandidates.at(-1);
+      ].filter((element) => !element.closest(HIDDEN_SELECTOR) && isRecommendControl(element)).at(-1);
       if (recommendation) matches.recommend = recommendation;
     }
     if (matches.like) return matches as ActionElements;
@@ -130,12 +132,29 @@ function findActions(root: ParentNode): ActionElements | null {
   return null;
 }
 
-function countFor(element: HTMLElement): number {
-  const explicit = element.querySelector<HTMLElement>(
-    '[data-e2e*="count"],[class*="count"],[class*="Count"]',
-  );
-  const text = explicit?.textContent ?? element.parentElement?.textContent ?? element.textContent ?? "";
-  return parseCount(text) ?? 0;
+function labeledCount(text: string, action: ActionName): number | null {
+  const label = new RegExp(`^(?:${[...LABELS[action]].sort((left, right) => right.length - left.length).join("|")})[\\s:：]*`, "i");
+  return parseCount(text.trim().replace(label, ""));
+}
+
+function uniqueCount(values: readonly (number | null)[]): number | null {
+  const counts = new Set(values.filter((value) => value !== null));
+  return counts.size === 1 ? counts.values().next().value ?? null : null;
+}
+
+function countFor(element: HTMLElement, action: ActionName, boundary: Element | null): number | null {
+  if (element.closest(HIDDEN_SELECTOR)) return null;
+  const read = (node: Element): number | null => labeledCount(node.textContent ?? "", action);
+  const visible = (node: Element): boolean => !node.closest(HIDDEN_SELECTOR);
+  const explicit = uniqueCount([...element.querySelectorAll(COUNT_SELECTOR)].filter(visible).map(read));
+  if (explicit !== null) return explicit;
+  const own = labeledCount(element.getAttribute("aria-label") ?? "", action)
+    ?? uniqueCount([read(element), ...[...element.querySelectorAll("span,div")].filter(visible).map(read)]);
+  if (own !== null) return own;
+  const wrapper = element.parentElement;
+  if (!wrapper || wrapper === boundary || !boundary?.contains(wrapper)) return null;
+  return uniqueCount([...wrapper.children].filter((node) => node !== element && visible(node)
+    && !node.matches('button,[role="button"],a') && !node.querySelector('button,[role="button"],a')).map(read));
 }
 
 function isActive(element: HTMLElement, action: ActionName): boolean {
@@ -199,14 +218,16 @@ function nearestVideoRoot(element: HTMLElement): Element {
 }
 
 function updateCount(button: HTMLButtonElement, actions: ActionElements): void {
-  const counts = actionNames
-    .map((action) => actions[action])
-    .filter((element): element is HTMLElement => element !== undefined)
-    .map(countFor);
-  const count = counts.length ? Math.min(...counts) : 0;
+  const counts = actionNames.map((action) => {
+    const element = actions[action];
+    return element ? countFor(element, action, button.parentElement) : null;
+  });
   const countElement = button.querySelector<HTMLElement>(`.${BUTTON_CLASS}__count`);
-  const formatted = formatCount(count);
-  if (countElement && countElement.textContent !== formatted) countElement.textContent = formatted;
+  const formatted = counts.every((count) => count !== null) ? formatCount(Math.min(...counts)) : "—";
+  if (countElement && countElement.textContent !== formatted) {
+    countElement.textContent = formatted;
+    countElement.title = formatted === "—" ? "抖音未显示完整的四项计数" : `四项最小计数：${formatted}`;
+  }
 }
 
 function installFor(actions: ActionElements): void {
@@ -260,7 +281,7 @@ function installFor(actions: ActionElements): void {
     try {
       result = currentActions.share
         ? await autoShare(currentActions.share, readShareIds(), controller.signal,
-          () => isSameVideo(findActions(document)?.like, originalVideo))
+          () => isSameVideo(findActions(document)?.like, originalVideo), () => findActions(document)?.share)
         : { status: "failed", message: "未找到当前视频的分享按钮，请稍后重试。" };
     } catch {
       result = { status: "failed", message: "自动分享失败，请稍后重试。" };
@@ -301,7 +322,7 @@ function start(): void {
     subtree: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ["aria-hidden", "class", "data-e2e", "hidden", "style"],
+    attributeFilter: ["aria-hidden", "aria-label", "class", "data-e2e", "hidden", "style", "title"],
   });
 }
 

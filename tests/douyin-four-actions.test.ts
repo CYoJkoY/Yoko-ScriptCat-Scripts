@@ -127,9 +127,47 @@ describe("Douyin action bar integration", () => {
     expect(button?.parentElement).toBe(likeWrapper?.parentElement);
     expect(button?.nextElementSibling).toBe(likeWrapper);
     expect(likeWrapper?.contains(button)).toBe(false);
-    expect(button?.querySelector(".yoko-douyin-four-actions__count")?.textContent).toBe("400");
+    expect(button?.querySelector(".yoko-douyin-four-actions__count")?.textContent).toBe("—");
     expect(button?.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 28 28");
     expect(button?.querySelector("svg path")?.getAttribute("d")).not.toContain("M12 21");
+  });
+
+  it.each(["like", "recommend", "favorite", "share"])("uses %s when it has the smallest of all four counts", (minimum) => {
+    const count = (action: string): string => action === minimum ? "1.2万" : "2.4万";
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video">
+        <button aria-label="推荐：${count("recommend")}"></button>
+        <div class="bar">
+          <div tabindex="0"><div data-e2e="video-player-digg">${count("like")}</div></div>
+          <div data-e2e="video-player-collect"><span class="action-count">${count("favorite")}</span></div>
+          <div data-e2e="video-player-share"><svg></svg><span>${count("share")}</span></div>
+          <div data-e2e="feed-comment-icon">2</div>
+        </div>
+      </div>
+    `;
+    installFor(findActions(document)!);
+    expect(document.querySelector(".yoko-douyin-four-actions__count")?.textContent).toBe("1.2万");
+  });
+
+  it("distinguishes a missing count from zero and refreshes when the native count becomes available", async () => {
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video"><div class="bar">
+        <div><div data-e2e="video-player-digg">900</div></div>
+        <div><button data-e2e="video-player-recommend">推荐</button><span title="快捷键 2">P</span></div>
+        <div data-e2e="video-player-collect">1200</div>
+        <div><div data-e2e="video-player-share"></div><span>400</span></div>
+      </div></div>
+    `;
+    installFor(findActions(document)!);
+    const count = document.querySelector(".yoko-douyin-four-actions__count")!;
+    expect(count.textContent).toBe("—");
+    const recommend = document.querySelector('[data-e2e="video-player-recommend"]')!;
+    recommend.setAttribute("aria-label", "推荐 0");
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    expect(count.textContent).toBe("0");
+    recommend.setAttribute("aria-label", "推荐 600");
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    expect(count.textContent).toBe("400");
   });
 
   it("uses the active video's bar instead of a stale hidden bar", () => {

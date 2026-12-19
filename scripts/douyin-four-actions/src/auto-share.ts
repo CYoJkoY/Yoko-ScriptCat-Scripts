@@ -42,6 +42,7 @@ export function autoShare(
   configuredIds: readonly string[],
   signal: AbortSignal,
   isCurrentVideo: () => boolean,
+  currentShare: () => HTMLElement | undefined = () => share,
 ): Promise<ShareResult> {
   const ids = [...new Set(configuredIds)];
   if (!ids.length) return Promise.resolve({ status: "skipped", message: "尚未设置自动分享抖音号，可通过左下角齿轮配置。" });
@@ -67,6 +68,7 @@ export function autoShare(
     let contactsFound = false;
     let identitiesFound = false;
     let rechecking = false;
+    let reopenedAfter = 0;
     let lastSignature = "";
     let waitLimit = 8000;
     const observer = new MutationObserver(processPanel);
@@ -197,6 +199,14 @@ export function autoShare(
         return;
       }
       let currentPanel = findSharePanel();
+      if (!currentPanel && direct && next > reopenedAfter) {
+        const trigger = currentShare();
+        if (trigger?.isConnected) {
+          reopenedAfter = next;
+          openSharePanel(trigger);
+          currentPanel = findSharePanel();
+        }
+      }
       if (!currentPanel) { rechecking = direct; return; }
       panel = currentPanel;
       panel.setAttribute(OWNED_ATTRIBUTE, "");
@@ -206,7 +216,7 @@ export function autoShare(
         lastSignature = signature;
         if (planned && rechecking) armDeadline();
       }
-      if (!planned || direct) {
+      if (!planned || (direct && !exactContact(contacts, ids[next]))) {
         rechecking = direct;
         const pending = lookupUnknown(contacts);
         if (pending) {
