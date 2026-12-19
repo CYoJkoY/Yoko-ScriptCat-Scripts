@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { formatCount, parseCount } from "../scripts/douyin-four-actions/src/count";
 import { findActions, installFor } from "../scripts/douyin-four-actions/src/index";
 import { findRecentContacts } from "../scripts/douyin-four-actions/src/recent-share";
@@ -179,7 +179,7 @@ describe("Douyin action bar integration", () => {
     expect(findActions(document)?.recommend).toBeUndefined();
   });
 
-  it("marks the four-action button complete after dispatching the P shortcut", () => {
+  it("keeps the button partial and does not open sharing when no recipients are configured", async () => {
     document.body.innerHTML = `
       <div data-e2e="feed-active-video">
         <div class="bar">
@@ -190,9 +190,14 @@ describe("Douyin action bar integration", () => {
     `;
     installFor(findActions(document)!);
     const button = document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!;
+    const shareClick = vi.fn();
+    document.querySelector('[data-e2e="video-player-share"]')!.addEventListener("click", shareClick);
     button.click();
-    expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(true);
-    expect(button.classList.contains("yoko-douyin-four-actions--partial")).toBe(false);
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    expect(shareClick).not.toHaveBeenCalled();
+    expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(false);
+    expect(button.classList.contains("yoko-douyin-four-actions--partial")).toBe(true);
+    expect(button.disabled).toBe(false);
   });
 
   it("auto-sends only to a configured Douyin ID present in the native share panel", async () => {
@@ -220,14 +225,57 @@ describe("Douyin action bar integration", () => {
         <button data-douyin-id="unique_88"><img alt="好友"></button>
         <button data-e2e="share-friend-send">发送</button>
       `;
-      panel.querySelector("[data-e2e='share-friend-send']")!.addEventListener("click", () => sends += 1);
+      panel.querySelector("[data-e2e='share-friend-send']")!.addEventListener("click", () => {
+        sends += 1;
+        const status = document.createElement("p");
+        status.setAttribute("role", "status");
+        status.textContent = "分享成功";
+        document.body.append(status);
+        panel.remove();
+      });
       document.body.append(panel);
     });
     installFor(findActions(document)!);
-    document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!.click();
+    const button = document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!;
+    button.click();
+    button.click();
     await new Promise((resolve) => window.setTimeout(resolve, 200));
     expect(sends).toBe(1);
-    expect(document.querySelector(".yoko-douyin-four-actions-share-settings__status")?.textContent)
+    expect(document.getElementById("yoko-douyin-four-actions-settings")?.shadowRoot?.querySelector(".notice [role='status']")?.textContent)
       .toContain("unique_88");
+    expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(true);
+  });
+
+  it("cancels pending sharing from the persistent notice and does not send later", async () => {
+    window.localStorage.setItem("yoko-douyin-four-actions-share-ids", "unique_88");
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video"><div class="bar">
+        <div><div data-e2e="video-player-digg">9</div></div>
+        <div data-e2e="video-player-collect">9</div>
+        <div><div data-e2e="video-player-share">9</div></div>
+      </div></div>
+    `;
+    const panel = document.createElement("div");
+    panel.dataset["e2e"] = "video-share-container";
+    panel.innerHTML = `<button data-douyin-id="unique_88"><img alt="好友"></button>
+      <button data-e2e="share-friend-send" disabled>发送</button><button aria-label="关闭">关闭</button>`;
+    const send = panel.querySelector<HTMLButtonElement>('[data-e2e="share-friend-send"]')!;
+    const sends = vi.fn();
+    send.addEventListener("click", sends);
+    panel.querySelector('[aria-label="关闭"]')!.addEventListener("click", () => panel.remove());
+    document.querySelector('[data-e2e="video-player-share"]')!.addEventListener("click", () => document.body.append(panel));
+    installFor(findActions(document)!);
+    const button = document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!;
+    button.click();
+    expect(button.disabled).toBe(true);
+    const root = document.getElementById("yoko-douyin-four-actions-settings")!.shadowRoot!;
+    root.querySelector<HTMLButtonElement>(".cancel-share")!.click();
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    send.disabled = false;
+    expect(sends).not.toHaveBeenCalled();
+    expect(button.disabled).toBe(false);
+    expect(panel.isConnected).toBe(false);
+    expect(root.querySelector(".notice [role='status']")?.textContent).toContain("已取消");
+    expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(false);
   });
 });
