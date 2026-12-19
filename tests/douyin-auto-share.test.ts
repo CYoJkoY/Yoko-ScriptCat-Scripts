@@ -111,7 +111,7 @@ describe("background native sharing", () => {
     const pending = autoShare(share, ["unique_88"], controller.signal, () => true);
     expect(sendClick).not.toHaveBeenCalled();
     send.disabled = false;
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(250);
     expect((await pending).status).toBe("sent");
     expect(sendClick).toHaveBeenCalledTimes(1);
   });
@@ -161,7 +161,7 @@ describe("background native sharing", () => {
     const pending = autoShare(share, ["unique_88"], controller.signal, () => current);
     current = false;
     send.disabled = false;
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(250);
     expect((await pending).status).toBe("cancelled");
     expect(sendClick).not.toHaveBeenCalled();
   });
@@ -442,33 +442,43 @@ describe("current native share layout", () => {
     expect(await resolveContactId(contact, controller.signal)).toBeNull();
   });
 
-  it("rematches refreshed per-friend rows by profile sec_uid instead of their changed row key", async () => {
-    const { share, panel, sends } = floatingPanel(["first_88", "second_99"]);
-    Object.defineProperty(panel.children[1], "__reactProps$fixture", { configurable: true, value: { user: { sec_uid: "sec_0" } } });
-    const request = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const secUid = new URL(String(input)).searchParams.get("sec_user_id");
-      return new Response(JSON.stringify({ status_code: 0, user: { sec_uid: secUid, unique_id: secUid === "sec_1" ? "second_99" : "first_88" } }), { status: 200 });
-    });
-    let refreshedOnce = false;
-    sends[0].mockImplementation(() => {
-      if (refreshedOnce) return;
-      refreshedOnce = true;
-      const refreshed = panel.children[1].cloneNode(true) as HTMLElement;
-      Object.defineProperty(refreshed, "__reactProps$fixture", { configurable: true, value: { user: { sec_uid: "sec_0" } } });
-      refreshed.querySelector("button")!.addEventListener("click", () => { refreshed.querySelector("button")!.textContent = "已分享"; });
-      panel.children[1].replaceWith(refreshed);
-      const status = document.createElement("p");
-      status.setAttribute("role", "status");
-      status.textContent = "分享成功";
-      document.body.append(status);
-    });
-    const pending = autoShare(share, ["first_88"], controller.signal, () => true);
-    for (let step = 0; step < 8; step++) await vi.advanceTimersByTimeAsync(500);
-    const result = await pending;
-    expect(result.status).toBe("sent");
-    expect(sends[0]).toHaveBeenCalledTimes(1);
-    expect(request).toHaveBeenCalled();
-  });
+  it.each(["restored", "wrong account", "duplicate", "cancelled"])(
+    "handles a %s fourth recipient after three confirmed sends and a list refresh",
+    async (scenario) => {
+      const ids = ["first_88", "second_99", "third_10", "fourth_11"];
+      const { share, panel, sends } = floatingPanel([...ids, "other_12"]);
+      const fourth = panel.children[4];
+      const refreshed = fourth.cloneNode(true) as HTMLElement;
+      const refreshedButton = refreshed.querySelector("button")!;
+      const refreshedSend = vi.fn(() => { refreshedButton.textContent = "已分享"; });
+      refreshedButton.addEventListener("click", refreshedSend);
+      Object.defineProperty(refreshed, "__reactProps$fixture", { value: { user: {
+        sec_uid: "sec_3", ...(scenario === "wrong account" ? { unique_id: "different_11" } : {}),
+      } } });
+      sends[2].mockImplementation(() => {
+        panel.children[3].querySelector("button")!.textContent = "已分享";
+        fourth.remove();
+        window.setTimeout(() => {
+          panel.prepend(refreshed);
+          if (scenario === "duplicate") panel.append(refreshed.cloneNode(true));
+        }, 400);
+      });
+
+      const pending = autoShare(share, ids, controller.signal, () => true);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sends.map((send) => send.mock.calls.length)).toEqual([1, 1, 1, 0, 0]);
+      expect(refreshedSend).not.toHaveBeenCalled();
+      if (scenario === "cancelled") controller.abort();
+      await vi.advanceTimersByTimeAsync(8000);
+      const result = await pending;
+
+      expect(sends.map((send) => send.mock.calls.length)).toEqual([1, 1, 1, 0, 0]);
+      expect(refreshedSend).toHaveBeenCalledTimes(scenario === "restored" ? 1 : 0);
+      expect(result.status, result.message).toBe(scenario === "restored" ? "sent" : scenario === "cancelled" ? "submitted" : "failed");
+      if (scenario !== "restored") expect(result.message).toContain("3/4");
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
 
   it("aborts an account lookup when cancelled and cannot send after it resolves", async () => {
     const { share, panel, sends } = floatingPanel(["first_88"]);

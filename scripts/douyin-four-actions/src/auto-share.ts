@@ -47,7 +47,8 @@ export function autoShare(
   installBackgroundStyle();
   return new Promise((resolve) => {
     const lookup = new AbortController();
-    const resolvedIds = new Map<string, Promise<string | null>>();
+    const verifiedIds = new Map<string, string>();
+    const requestedIds = new Set<string>();
     const initialStatuses = new Map<HTMLElement, string | null>();
     let panel: HTMLElement | null = null;
     let finished = false;
@@ -62,6 +63,7 @@ export function autoShare(
     let missing = [...ids];
     let contactsFound = false;
     let identitiesFound = false;
+    let rechecking = false;
     const observer = new MutationObserver(processPanel);
     let timer = window.setTimeout(() => {
       const message = !panel ? "自动分享失败：原生分享面板未打开。请先悬停原版分享按钮，确认已登录且能看到好友。"
@@ -73,12 +75,29 @@ export function autoShare(
     }, 8000);
     const poll = window.setInterval(processPanel, 250);
 
-    function identify(contact: RecentContact): Promise<string | null> {
-      if (contact.douyinId) return Promise.resolve(contact.douyinId);
-      if (!contact.secUid) return Promise.resolve(null);
-      let pending = resolvedIds.get(contact.secUid);
-      if (!pending) { pending = resolveContactId(contact, lookup.signal); resolvedIds.set(contact.secUid, pending); }
-      return pending;
+    function identify(contact: RecentContact): string | null {
+      return contact.douyinId ?? (contact.secUid ? verifiedIds.get(contact.secUid) ?? null : null);
+    }
+
+    function lookupUnknown(contacts: readonly RecentContact[]): Promise<void[]> | null {
+      const pending = [];
+      for (const contact of contacts) {
+        const secUid = contact.secUid;
+        if (!secUid || identify(contact) || requestedIds.has(secUid)) continue;
+        requestedIds.add(secUid);
+        pending.push(resolveContactId(contact, lookup.signal).then((id) => {
+          if (id) verifiedIds.set(secUid, id);
+        }));
+      }
+      return pending.length ? Promise.all(pending) : null;
+    }
+
+    function exactContact(contacts: readonly RecentContact[], id: string): RecentContact | undefined {
+      const matches = contacts.filter((contact) => identify(contact) === id);
+      if (matches.length !== 1) return undefined;
+      const target = matches[0];
+      if (target.secUid && contacts.some((contact) => contact !== target && contact.secUid === target.secUid)) return undefined;
+      return target;
     }
 
     function snapshot(): void {
@@ -112,6 +131,12 @@ export function autoShare(
     }
     function submittedResult(): ShareResult {
       return { status: "submitted", message: `已提交自动分享（${submitted}/${ids.length} 个账号），请在抖音消息中核对发送结果。` };
+    }
+    function finishWaiting(): void {
+      finish(rechecking ? {
+        status: "failed",
+        message: `等待分享面板刷新超时：无法核对抖音号 ${ids[next]}，已停止发送（已提交 ${submitted}/${ids.length} 个账号）。`,
+      } : submittedResult());
     }
     function cancel(): void {
       finish(submitted ? submittedResult() : { status: "cancelled", message: "已取消自动分享。" });
@@ -148,7 +173,7 @@ export function autoShare(
         confirmed += direct ? 1 : ids.length;
         waiting = false;
         window.clearTimeout(timer);
-        timer = window.setTimeout(() => finish(submittedResult()), 8000);
+        timer = window.setTimeout(finishWaiting, 8000);
       }
       if (planned && next === (direct ? ids.length : 1)) {
         finish(confirmed === ids.length
@@ -156,24 +181,32 @@ export function autoShare(
           : submittedResult());
         return;
       }
-      const currentPanel = findSharePanel();
-      if (!currentPanel) return;
+      let currentPanel = findSharePanel();
+      if (!currentPanel) { rechecking = direct; return; }
       panel = currentPanel;
       panel.setAttribute(OWNED_ATTRIBUTE, "");
+      let contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
+      if (!planned || direct) {
+        rechecking = direct;
+        const pending = lookupUnknown(contacts);
+        if (pending) {
+          await pending;
+          if (finished) return;
+          if (signal.aborted || !isCurrentVideo()) { cancel(); return; }
+          currentPanel = findSharePanel();
+          if (!currentPanel) return;
+          panel = currentPanel;
+          panel.setAttribute(OWNED_ATTRIBUTE, "");
+          contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
+          if (contacts.some((contact) => contact.secUid && !identify(contact) && !requestedIds.has(contact.secUid))) return;
+        }
+      }
       if (!planned) {
-        const contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
         contactsFound = contacts.length > 0;
-        const identities = await Promise.all(contacts.map(identify));
-        if (finished) return;
-        if (signal.aborted || !isCurrentVideo()) { cancel(); return; }
-        identitiesFound = identities.some(Boolean);
-        const matches = ids.map((id) => {
-          const candidates = contacts.filter((_, index) => identities[index] === id);
-          return candidates.length === 1 ? candidates[0] : undefined;
-        });
+        identitiesFound = contacts.some(identify);
+        const matches = ids.map((id) => exactContact(contacts, id));
         missing = ids.filter((_, index) => !matches[index]);
         if (missing.length) return;
-        if (findSharePanel() !== panel || matches.some((contact) => !contact?.element.isConnected)) return;
         planned = matches as RecentContact[];
         direct = planned.every((contact) => contact.sendButton !== null);
         if (!direct && planned.some((contact) => contact.sendButton)) {
@@ -187,36 +220,25 @@ export function autoShare(
           for (const contact of planned) {
             if (!contact.element.matches('[aria-selected="true"],[aria-pressed="true"]')) contact.element.click();
           }
+          contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
+        } else {
+          for (const [index, contact] of planned.entries()) {
+            if (contact.secUid) verifiedIds.set(contact.secUid, ids[index]);
+          }
         }
       }
       if (finished || signal.aborted || !isCurrentVideo()) { cancel(); return; }
-      const currentContacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
-      if (!direct && !planned.every((target) => currentContacts.some((contact) =>
+      if (!direct && !planned.every((target) => contacts.some((contact) =>
         contact.key === target.key && contact.douyinId === target.douyinId
           && (contact.douyinId !== null || contact.secUid === target.secUid),
       ))) {
         finish({ status: "failed", message: "分享面板刷新后无法再次核对已选好友身份，已停止发送。" });
         return;
       }
-      let target: RecentContact | null = null;
-      if (direct) {
-        const expected = planned?.[next];
-        const candidate = currentContacts.find((contact) => contact.key === expected?.key);
-        if (candidate && (candidate.douyinId === ids[next] || (!candidate.douyinId && candidate.secUid === expected?.secUid))) {
-          target = candidate;
-        } else {
-          const identities = await Promise.all(currentContacts.map(identify));
-          if (finished || signal.aborted || !isCurrentVideo()) { cancel(); return; }
-          const matches = currentContacts.filter((_, index) => identities[index] === ids[next]);
-          if (findSharePanel() !== panel || matches.length !== 1 || !matches[0].element.isConnected) {
-            finish({ status: "failed", message: "分享面板刷新后无法核对目标好友，已停止发送。" });
-            return;
-          }
-          target = matches[0];
-        }
-      }
-      const send = target?.sendButton ?? panel.querySelector<HTMLElement>('[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]');
-      if (!send || !send.isConnected || send.matches(":disabled,[aria-disabled='true']")) return;
+      const target = direct ? exactContact(contacts, ids[next]) : undefined;
+      rechecking = direct && !target;
+      const send = direct ? target?.sendButton : panel.querySelector<HTMLElement>('[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]');
+      if (!send || !send.isConnected || !panel.contains(send) || send.matches(":disabled,[aria-disabled='true']")) return;
       snapshot();
       currentSend = send;
       submitted += direct ? 1 : ids.length;
@@ -225,7 +247,7 @@ export function autoShare(
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         waiting = false;
-        timer = window.setTimeout(() => finish(submittedResult()), 8000);
+        timer = window.setTimeout(finishWaiting, 8000);
         processPanel();
       }, 3000);
       send.click();
