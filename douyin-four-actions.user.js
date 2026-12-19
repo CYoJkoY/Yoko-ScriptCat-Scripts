@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.6.0
+// @version      1.6.1
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示点赞、收藏、分享计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
@@ -92,11 +92,14 @@
         const secUid = user["sec_uid"];
         const nickname = user["nickname"];
         const userId = user["uid"] ?? user["user_id"];
+        const stableUserId = typeof userId === "string" && userId.trim() ? userId.trim() : typeof userId === "number" && Number.isSafeInteger(userId) && userId >= 0 ? String(userId) : null;
         if (!validAccount(account) || typeof secUid !== "string" || !secUid || typeof nickname !== "string" || !nickname.trim()) return [];
-        return account.toLowerCase() === douyinId.toLowerCase() ? [{ douyinId: account.toLowerCase(), secUid, userId: typeof userId === "string" || typeof userId === "number" ? String(userId) : null, nickname: nickname.trim() }] : [];
+        return account.toLowerCase() === douyinId.toLowerCase() ? [{ douyinId: account.toLowerCase(), secUid, userId: stableUserId, nickname: nickname.trim() }] : [];
       });
       const identities = new Set(matches.map((match) => match.secUid));
-      return matches.length === 1 && identities.size === 1 ? matches[0] : null;
+      const userIds = new Set(matches.flatMap((match) => match.userId ? [match.userId] : []));
+      if (identities.size !== 1 || userIds.size > 1) return null;
+      return matches.find((match) => match.userId) ?? matches[0] ?? null;
     } catch {
       return null;
     } finally {
@@ -342,6 +345,7 @@
   var SEND_SETTLE_MS = 220;
   var TARGET_TIMEOUT_MS = 1e4;
   var LIST_PATIENCE_MS = 15e3;
+  var NICKNAME_PATIENCE_MS = 1800;
   function installBackgroundStyle() {
     if (document.getElementById(`${PENDING_CLASS}-style`)) return;
     const style = document.createElement("style");
@@ -414,7 +418,8 @@
       let processing = false;
       let finished = false;
       let searchMode = false;
-      let targetStartedAt = 0;
+      let queryStartedAt = 0;
+      let searchAll = false;
       let targetStage = "";
       let deadlineTimer = 0;
       let settleTimer = 0;
@@ -500,9 +505,8 @@
         deadlineTimer = window.setTimeout(() => {
           if (waiting || finished) return;
           const id = ids[next];
-          recordFailure(id, "分享面板中未找到唯一好友");
+          recordFailure(id, resolvedAccounts.has(id) ? "分享面板中未找到唯一好友" : "无法解析该抖音号，且面板中无唯一身份匹配");
           next++;
-          targetStartedAt = 0;
           targetStage = "";
           void Promise.resolve().then(processPanel);
         }, searchMode ? TARGET_TIMEOUT_MS : LIST_PATIENCE_MS);
@@ -510,7 +514,8 @@
       function beginTarget(id) {
         if (targetStage === id) return;
         targetStage = id;
-        targetStartedAt = Date.now();
+        queryStartedAt = 0;
+        searchAll = false;
         armDeadline();
       }
       function confirm(id) {
@@ -546,7 +551,6 @@
         const id = ids[next];
         recordFailure(id, reason);
         next++;
-        targetStartedAt = 0;
         targetStage = "";
         window.clearTimeout(deadlineTimer);
         if (next >= ids.length) finishSummary();
@@ -567,18 +571,22 @@
         if (target) return target;
         const account = resolvedAccounts.get(id) ?? await accountFor(id);
         if (finished || signal.aborted || !isCurrentVideo()) return void 0;
+        if (findSharePanel() !== currentPanel) return void 0;
         contacts = findRecentContacts(currentPanel, Number.MAX_SAFE_INTEGER);
         target = exactContact(contacts, id, account ?? void 0, verifiedIds, verifiedUserIds);
         if (target) return target;
         if (!searchMode) return void 0;
-        const query = account?.nickname ?? id;
+        const query = searchAll ? "" : account?.nickname ?? id;
         const state = search.prepare(currentPanel, query);
+        if (state === "changed") queryStartedAt = Date.now();
         if (state !== "ready") return void 0;
         contacts = findRecentContacts(currentPanel, Number.MAX_SAFE_INTEGER);
         target = exactContact(contacts, id, account ?? void 0, verifiedIds, verifiedUserIds);
         if (target) return target;
-        if (Date.now() - targetStartedAt < 1800) return void 0;
-        skipCurrent(account ? "搜索结果未匹配该抖音号" : "无法解析该抖音号");
+        if (!searchAll && Date.now() - queryStartedAt >= NICKNAME_PATIENCE_MS) {
+          searchAll = true;
+          search.prepare(currentPanel, "");
+        }
         return void 0;
       }
       function sendTarget(currentPanel, id) {
@@ -595,7 +603,6 @@
           confirm(id);
           next++;
           targetStage = "";
-          targetStartedAt = 0;
           return false;
         }
         if (!refreshed.sendButton && !refreshed.element.matches('[aria-selected="true"],[aria-pressed="true"]')) refreshed.element.click();
@@ -657,7 +664,7 @@
         }
         if (finished || waiting || id !== ids[next]) return;
         if (!target) {
-          if (!searchMode) cursor.advance(panel, next);
+          if (!searchMode || searchAll) cursor.advance(panel, next);
           return;
         }
         sendTarget(panel, id);
