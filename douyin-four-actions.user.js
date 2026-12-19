@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.5.6
-// @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示四项计数中的最小值。
+// @version      1.5.7
+// @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示点赞、收藏、分享计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
 // @downloadURL  https://ghfast.top/https://raw.githubusercontent.com/CYoJkoY/Yoko-ScriptCat-Scripts/release/douyin-four-actions.user.js
@@ -15,6 +15,10 @@
 
 "use strict";
 (() => {
+  var __defProp = Object.defineProperty;
+  var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+  var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+
   // scripts/douyin-four-actions/src/count.ts
   var COUNT_PATTERN = /^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:万|亿|千|k|m)?$/i;
   function parseCount(text) {
@@ -190,6 +194,39 @@
     }
   }
 
+  // scripts/douyin-four-actions/src/share-list.ts
+  var ShareListCursor = class {
+    constructor() {
+      __publicField(this, "viewport", null);
+      __publicField(this, "stage", -2);
+      __publicField(this, "started", false);
+      __publicField(this, "readyAt", 0);
+    }
+    advance(panel, stage) {
+      const viewport = [panel, ...panel.querySelectorAll("*")].find((element) => {
+        if (element.clientHeight <= 0 || element.scrollHeight <= element.clientHeight) return false;
+        if (!element.querySelector("img,[class*='avatar'],[class*='Avatar']")) return false;
+        const style = getComputedStyle(element);
+        return /^(auto|scroll|overlay)$/.test(style.overflowY || style.overflow);
+      });
+      if (!viewport) return false;
+      if (viewport !== this.viewport || stage !== this.stage) {
+        this.viewport = viewport;
+        this.stage = stage;
+        this.started = false;
+        this.readyAt = 0;
+      }
+      if (Date.now() < this.readyAt) return false;
+      const top = !this.started && viewport.scrollTop > 0 ? 0 : Math.min(viewport.scrollTop + Math.max(1, Math.floor(viewport.clientHeight * 0.8)), viewport.scrollHeight - viewport.clientHeight);
+      this.started = true;
+      if (top === viewport.scrollTop) return false;
+      this.readyAt = Date.now() + 250;
+      viewport.scrollTop = top;
+      viewport.dispatchEvent(new Event("scroll"));
+      return true;
+    }
+  };
+
   // scripts/douyin-four-actions/src/auto-share.ts
   var PENDING_CLASS = "yoko-douyin-background-share";
   var OWNED_ATTRIBUTE = "data-yoko-background-share";
@@ -229,6 +266,9 @@
       const verifiedIds = /* @__PURE__ */ new Map();
       const requestedIds = /* @__PURE__ */ new Set();
       const initialStatuses = /* @__PURE__ */ new Map();
+      const discovered = /* @__PURE__ */ new Map();
+      const ambiguous = /* @__PURE__ */ new Set();
+      const cursor = new ShareListCursor();
       let panel = null;
       let finished = false;
       let processing = false;
@@ -243,19 +283,24 @@
       let contactsFound = false;
       let identitiesFound = false;
       let rechecking = false;
-      let reopenedAfter = 0;
+      let reopenIndex = -1;
+      let reopenAttempts = 0;
+      let reopenAt = 0;
+      let searchingList = false;
       let lastSignature = "";
       let waitLimit = 8e3;
       const observer = new MutationObserver(processPanel);
-      let timer = window.setTimeout(() => {
-        const message = !panel ? "自动分享失败：原生分享面板未打开。请先悬停原版分享按钮，确认已登录且能看到好友。" : planned ? "自动分享失败：已匹配账号，但没有可用的发送按钮。请先使用原版分享按钮检查好友列表。" : !contactsFound ? "自动分享失败：面板中没有可用好友。请先手动向目标好友分享一次，再重试。" : !identitiesFound ? "自动分享失败：无法核对好友抖音号，账号资料可能不可用。请确认已登录并先手动分享给该好友。" : `自动分享失败：最近分享列表中未找到抖音号 ${missing.join("、")}。请核对账号并先手动向该好友分享一次。`;
-        finish({ status: "failed", message });
-      }, waitLimit);
+      let timer = window.setTimeout(finishWaiting, waitLimit);
       const poll = window.setInterval(processPanel, POLL_INTERVAL_MS);
+      function initialFailure() {
+        const message = !panel ? "自动分享失败：原生分享面板未打开。请先悬停原版分享按钮，确认已登录且能看到好友。" : !contactsFound ? "自动分享失败：面板中没有可用好友。请先手动向目标好友分享一次，再重试。" : !identitiesFound ? "自动分享失败：无法核对好友抖音号，账号资料可能不可用。请确认已登录并先手动分享给该好友。" : `自动分享失败：最近分享列表中未找到抖音号 ${missing.join("、")}。请核对账号并先手动向该好友分享一次。`;
+        return { status: "failed", message };
+      }
       function contactSignature(contacts) {
         return contacts.map((contact) => `${contact.key}:${identify(contact) ?? ""}:${contact.sendButton ? 1 : 0}`).join("|");
       }
       function armDeadline() {
+        if (finished) return;
         waitLimit = LIST_PATIENCE_MS;
         window.clearTimeout(timer);
         timer = window.setTimeout(finishWaiting, LIST_PATIENCE_MS);
@@ -315,6 +360,10 @@
         return { status: "submitted", message: `已提交自动分享（${submitted}/${ids.length} 个账号），请在抖音消息中核对发送结果。` };
       }
       function finishWaiting() {
+        if (!planned) {
+          finish(initialFailure());
+          return;
+        }
         const waited = Math.round(waitLimit / 1e3);
         finish(rechecking ? {
           status: "failed",
@@ -366,10 +415,16 @@
           return;
         }
         let currentPanel = findSharePanel();
-        if (!currentPanel && direct && next > reopenedAfter) {
+        if (!currentPanel && direct) {
+          if (reopenIndex !== next) {
+            reopenIndex = next;
+            reopenAttempts = 0;
+            reopenAt = 0;
+          }
           const trigger = currentShare();
-          if (trigger?.isConnected) {
-            reopenedAfter = next;
+          if (trigger?.isConnected && reopenAttempts < 3 && Date.now() >= reopenAt) {
+            reopenAttempts++;
+            reopenAt = Date.now() + 1e3;
             openSharePanel(trigger);
             currentPanel = findSharePanel();
           }
@@ -405,11 +460,37 @@
           }
         }
         if (!planned) {
-          contactsFound = contacts.length > 0;
-          identitiesFound = contacts.some(identify);
-          const matches = ids.map((id) => exactContact(contacts, id));
+          contactsFound || (contactsFound = contacts.length > 0);
+          identitiesFound || (identitiesFound = contacts.some(identify));
+          const visibleMatches = ids.map((id) => exactContact(contacts, id));
+          for (const [index, id] of ids.entries()) {
+            const match = visibleMatches[index];
+            const previous = discovered.get(id);
+            const associatedId = match?.secUid ? verifiedIds.get(match.secUid) : void 0;
+            if (associatedId && associatedId !== id) {
+              ambiguous.add(associatedId);
+              discovered.delete(associatedId);
+              ambiguous.add(id);
+              discovered.delete(id);
+            }
+            if (!match && contacts.some((contact) => identify(contact) === id) || match && previous && match.secUid !== previous.secUid) {
+              ambiguous.add(id);
+              discovered.delete(id);
+            }
+            if (match?.sendButton && !ambiguous.has(id)) {
+              discovered.set(id, match);
+              if (match.secUid) verifiedIds.set(match.secUid, id);
+            }
+          }
+          const matches = visibleMatches.every(Boolean) && !ambiguous.size ? visibleMatches : ids.map((id) => discovered.get(id));
           missing = ids.filter((_, index) => !matches[index]);
-          if (missing.length) return;
+          if (missing.length) {
+            if (cursor.advance(panel, -1) && !searchingList) {
+              searchingList = true;
+              armDeadline();
+            }
+            return;
+          }
           planned = matches;
           direct = planned.every((contact) => contact.sendButton !== null);
           if (!direct && planned.some((contact) => contact.sendButton)) {
@@ -444,6 +525,10 @@
         }
         const target = direct ? exactContact(contacts, ids[next]) : void 0;
         rechecking = direct && !target;
+        if (rechecking) {
+          cursor.advance(panel, next);
+          return;
+        }
         const send = direct ? target?.sendButton : panel.querySelector('[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]');
         if (!send || !send.isConnected || !panel.contains(send) || send.matches(":disabled,[aria-disabled='true']")) return;
         snapshot();
@@ -664,6 +749,7 @@
     share: ["分享", "share"]
   };
   var actionNames = Object.keys(LABELS);
+  var countedActions = ["like", "favorite", "share"];
   var completedVideos = /* @__PURE__ */ new WeakSet();
   var sharing = null;
   var ACTIVE_VIDEO_SELECTOR = '[data-e2e="feed-active-video"], [data-e2e="sliderVideo"]';
@@ -835,7 +921,7 @@
     ) ?? element.parentElement ?? element;
   }
   function updateCount(button, actions) {
-    const counts = actionNames.map((action) => {
+    const counts = countedActions.map((action) => {
       const element = actions[action];
       return element ? countFor(element, action, button.parentElement) : null;
     });
@@ -843,7 +929,7 @@
     const formatted = counts.every((count) => count !== null) ? formatCount(Math.min(...counts)) : "—";
     if (countElement && countElement.textContent !== formatted) {
       countElement.textContent = formatted;
-      countElement.title = formatted === "—" ? "抖音未显示完整的四项计数" : `四项最小计数：${formatted}`;
+      countElement.title = formatted === "—" ? "抖音未显示完整的点赞、收藏、分享计数" : `点赞、收藏、分享的最小计数：${formatted}`;
     }
   }
   function installFor(actions) {
