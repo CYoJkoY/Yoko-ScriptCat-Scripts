@@ -1,6 +1,6 @@
-import { findRecentContacts } from "./recent-share";
+import { findRecentContacts, resolveContactId, type RecentContact } from "./recent-share";
+import { findSharePanel, openSharePanel, PANEL_SELECTOR } from "./share-panel";
 
-const PANEL_SELECTOR = '[data-e2e="video-share-container"]';
 const PENDING_CLASS = "yoko-douyin-background-share";
 const OWNED_ATTRIBUTE = "data-yoko-background-share";
 
@@ -16,6 +16,7 @@ function installBackgroundStyle(): void {
   style.textContent = `html.${PENDING_CLASS} ${PANEL_SELECTOR},html.${PENDING_CLASS} ${PANEL_SELECTOR} *,[${OWNED_ATTRIBUTE}],[${OWNED_ATTRIBUTE}] *{visibility:hidden!important;pointer-events:none!important}`;
   document.head.append(style);
   const reveal = (event: Event): void => {
+    if (document.documentElement.classList.contains(PENDING_CLASS)) return;
     if (!(event.target instanceof Element) || !event.target.closest('[data-e2e="video-player-share"]')) return;
     for (const panel of document.querySelectorAll(`[${OWNED_ATTRIBUTE}]`)) panel.removeAttribute(OWNED_ATTRIBUTE);
   };
@@ -35,32 +36,54 @@ function dismissPanel(panel: HTMLElement, share: HTMLElement): void {
 
 export function autoShare(
   share: HTMLElement,
-  ids: readonly string[],
+  configuredIds: readonly string[],
   signal: AbortSignal,
   isCurrentVideo: () => boolean,
 ): Promise<ShareResult> {
-  if (!ids.length) return Promise.resolve({ status: "skipped", message: "尚未设置自动分享抖音号，可通过左下角「四连设置」配置。" });
+  const ids = [...new Set(configuredIds)];
+  if (!ids.length) return Promise.resolve({ status: "skipped", message: "尚未设置自动分享抖音号，可通过左下角齿轮配置。" });
   if (signal.aborted) return Promise.resolve({ status: "cancelled", message: "已取消自动分享。" });
-  if (document.querySelector(PANEL_SELECTOR)) {
-    return Promise.resolve({ status: "failed", message: "请先通过原生分享按钮关闭现有分享面板，再重试四连。" });
-  }
+  if (findSharePanel()) return Promise.resolve({ status: "failed", message: "请先关闭现有分享面板，再重试四连。" });
   installBackgroundStyle();
   return new Promise((resolve) => {
+    const lookup = new AbortController();
+    const resolvedIds = new Map<string, Promise<string | null>>();
+    const initialStatuses = new Map<HTMLElement, string | null>();
     let panel: HTMLElement | null = null;
     let finished = false;
-    let submitted = false;
-    let selected = false;
-    const initialStatuses = new Map([...document.querySelectorAll<HTMLElement>('[role="status"],[role="alert"]')]
-      .map((element) => [element, element.textContent]));
+    let processing = false;
+    let submitted = 0;
+    let confirmed = 0;
+    let waiting = false;
+    let planned: RecentContact[] | null = null;
+    let direct = false;
+    let next = 0;
+    let currentSend: HTMLElement | null = null;
+    let missing = [...ids];
+    let contactsFound = false;
+    let identitiesFound = false;
     const observer = new MutationObserver(processPanel);
-    let timer = window.setTimeout(() => finish({
-      status: "failed", message: "自动分享超时：未能匹配全部抖音号或找到可用发送按钮，请检查四连设置。",
-    }), 8000);
+    let timer = window.setTimeout(() => {
+      const message = !panel ? "自动分享失败：原生分享面板未打开。请先悬停原版分享按钮，确认已登录且能看到好友。"
+        : planned ? "自动分享失败：已匹配账号，但没有可用的发送按钮。请先使用原版分享按钮检查好友列表。"
+          : !contactsFound ? "自动分享失败：面板中没有可用好友。请先手动向目标好友分享一次，再重试。"
+            : !identitiesFound ? "自动分享失败：无法核对好友抖音号，账号资料可能不可用。请确认已登录并先手动分享给该好友。"
+              : `自动分享失败：最近分享列表中未找到抖音号 ${missing.join("、")}。请核对账号并先手动向该好友分享一次。`;
+      finish({ status: "failed", message });
+    }, 8000);
+    const poll = window.setInterval(processPanel, 250);
+
+    function snapshot(): void {
+      initialStatuses.clear();
+      for (const element of document.querySelectorAll<HTMLElement>('[role="status"],[role="alert"]')) initialStatuses.set(element, element.textContent);
+    }
     function finish(result: ShareResult): void {
       if (finished) return;
       finished = true;
       observer.disconnect();
       window.clearTimeout(timer);
+      window.clearInterval(poll);
+      lookup.abort();
       signal.removeEventListener("abort", cancel);
       window.removeEventListener("popstate", cancel);
       window.removeEventListener("hashchange", cancel);
@@ -68,7 +91,7 @@ export function autoShare(
       document.removeEventListener("wheel", cancel, true);
       document.removeEventListener("pointerdown", cancel, true);
       document.removeEventListener("touchstart", cancel, true);
-      panel ??= document.querySelector<HTMLElement>(PANEL_SELECTOR);
+      panel ??= findSharePanel();
       try {
         if (panel?.isConnected) {
           panel.setAttribute(OWNED_ATTRIBUTE, "");
@@ -79,69 +102,119 @@ export function autoShare(
         resolve(result);
       }
     }
+    function submittedResult(): ShareResult {
+      return { status: "submitted", message: `已提交自动分享（${submitted}/${ids.length} 个账号），请在抖音消息中核对发送结果。` };
+    }
     function cancel(): void {
-      finish(submitted
-        ? { status: "submitted", message: "已提交发送，无法撤回；请在抖音消息中核对结果。" }
-        : { status: "cancelled", message: "已取消自动分享。" });
+      finish(submitted ? submittedResult() : { status: "cancelled", message: "已取消自动分享。" });
     }
     function onNavigation(event: KeyboardEvent): void {
       if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Escape"].includes(event.key)) cancel();
     }
     function processPanel(): void {
-      try {
-        advance();
-      } catch {
-        finish(submitted
-          ? { status: "submitted", message: "已提交发送，请在抖音消息中核对结果。" }
-          : { status: "failed", message: "无法操作原生分享面板，请稍后重试。" });
-      }
+      if (finished || processing) return;
+      processing = true;
+      void advance().catch(() => finish(submitted ? submittedResult() : {
+        status: "failed", message: "无法操作原生分享面板，请稍后重试。",
+      })).finally(() => { processing = false; });
     }
-    function advance(): void {
+    function acknowledgement(): "success" | "failure" | null {
+      const feedback = [...document.querySelectorAll<HTMLElement>('[role="status"],[role="alert"]')]
+        .filter((element) => initialStatuses.get(element) !== element.textContent)
+        .map((element) => element.textContent ?? "");
+      if (feedback.some((text) => /发送失败|分享失败/.test(text))) return "failure";
+      if (feedback.some((text) => /发送成功|分享成功|已发送/.test(text))) return "success";
+      if (direct && /^(已分享|已发送)$/.test(currentSend?.textContent?.trim() ?? "")) return "success";
+      return null;
+    }
+    async function advance(): Promise<void> {
       if (finished) return;
-      if (!isCurrentVideo()) { cancel(); return; }
-      if (submitted) {
-        const feedback = [...document.querySelectorAll<HTMLElement>('[role="status"],[role="alert"]')]
-          .filter((element) => initialStatuses.get(element) !== element.textContent)
-          .map((element) => element.textContent ?? "");
-        if (feedback.some((text) => /发送失败|分享失败/.test(text))) {
-          finish({ status: "failed", message: "抖音提示发送失败，请稍后重试。" });
-        } else if (feedback.some((text) => /发送成功|分享成功|已发送/.test(text))) {
-          finish({ status: "sent", message: `抖音已确认分享成功：${ids.join("、")}。` });
+      if (signal.aborted || !isCurrentVideo()) { cancel(); return; }
+      if (waiting) {
+        const feedback = acknowledgement();
+        if (feedback === "failure") {
+          finish({ status: "failed", message: `抖音提示发送失败（已提交 ${submitted}/${ids.length} 个账号），请在消息中核对。` });
+          return;
         }
+        if (!feedback) return;
+        confirmed += direct ? 1 : ids.length;
+        waiting = false;
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => finish(submittedResult()), 8000);
+      }
+      if (planned && next === (direct ? ids.length : 1)) {
+        finish(confirmed === ids.length
+          ? { status: "sent", message: `抖音已确认分享成功：${ids.join("、")}。` }
+          : submittedResult());
         return;
       }
-      const currentPanel = document.querySelector<HTMLElement>(PANEL_SELECTOR);
+      const currentPanel = findSharePanel();
       if (panel && currentPanel !== panel) { cancel(); return; }
       if (!currentPanel) return;
       panel = currentPanel;
       panel.setAttribute(OWNED_ATTRIBUTE, "");
-      if (!selected) {
+      if (!planned) {
         const contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
-        const matches = ids.map((id) => contacts.find((contact) => contact.douyinId === id));
-        if (matches.some((contact) => !contact)) return;
-        selected = true;
-        for (const id of ids) {
-          if (finished || signal.aborted || !isCurrentVideo()) { cancel(); return; }
-          const match = findRecentContacts(panel, Number.MAX_SAFE_INTEGER).find((contact) => contact.douyinId === id);
-          if (!match) {
-            finish({ status: "failed", message: "好友列表发生变化，已停止自动分享，请重试。" });
-            return;
-          }
-          if (match.element.getAttribute("aria-selected") !== "true" && match.element.getAttribute("aria-pressed") !== "true") {
-            match.element.click();
+        contactsFound = contacts.length > 0;
+        const identities = await Promise.all(contacts.map((contact) => {
+          if (contact.douyinId) return contact.douyinId;
+          if (!contact.secUid) return null;
+          let pending = resolvedIds.get(contact.secUid);
+          if (!pending) { pending = resolveContactId(contact, lookup.signal); resolvedIds.set(contact.secUid, pending); }
+          return pending;
+        }));
+        if (finished) return;
+        if (signal.aborted || !isCurrentVideo()) { cancel(); return; }
+        identitiesFound = identities.some(Boolean);
+        const matches = ids.map((id) => {
+          const candidates = contacts.filter((_, index) => identities[index] === id);
+          return candidates.length === 1 ? candidates[0] : undefined;
+        });
+        missing = ids.filter((_, index) => !matches[index]);
+        if (missing.length) return;
+        if (findSharePanel() !== panel || matches.some((contact) => !contact?.element.isConnected)) return;
+        planned = matches as RecentContact[];
+        direct = planned.every((contact) => contact.sendButton !== null);
+        if (!direct && planned.some((contact) => contact.sendButton)) {
+          finish({ status: "failed", message: "分享面板结构不一致，已停止发送。请使用原版分享按钮核对好友列表。" });
+          return;
+        }
+        if (!direct) {
+          const unexpected = contacts.some((contact) => !planned!.includes(contact)
+            && contact.element.matches('[aria-selected="true"],[aria-pressed="true"]'));
+          if (unexpected) { finish({ status: "failed", message: "分享面板还选中了其他好友，已停止自动发送。" }); return; }
+          for (const contact of planned) {
+            if (!contact.element.matches('[aria-selected="true"],[aria-pressed="true"]')) contact.element.click();
           }
         }
       }
-      const send = panel.querySelector<HTMLElement>('[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]');
-      if (!send || send.matches(":disabled,[aria-disabled='true']")) return;
-      for (const element of document.querySelectorAll<HTMLElement>('[role="status"],[role="alert"]')) {
-        initialStatuses.set(element, element.textContent);
+      if (finished || signal.aborted || !isCurrentVideo()) { cancel(); return; }
+      if (!direct) {
+        const currentContacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
+        if (!planned.every((target) => currentContacts.some((contact) =>
+          contact.key === target.key && contact.element === target.element,
+        ))) { cancel(); return; }
       }
-      submitted = true;
+      const target = direct ? planned[next] : null;
+      if (target && !findRecentContacts(panel, Number.MAX_SAFE_INTEGER).some((contact) =>
+        contact.key === target.key && contact.sendButton === target.sendButton,
+      )) { cancel(); return; }
+      const send = target?.sendButton ?? panel.querySelector<HTMLElement>('[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]');
+      if (!send || !send.isConnected || send.matches(":disabled,[aria-disabled='true']")) return;
+      snapshot();
+      currentSend = send;
+      submitted += direct ? 1 : ids.length;
+      next++;
+      waiting = true;
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => finish({ status: "submitted", message: "已提交自动分享，请在抖音消息中核对发送结果。" }), 3000);
+      timer = window.setTimeout(() => {
+        waiting = false;
+        timer = window.setTimeout(() => finish(submittedResult()), 8000);
+        processPanel();
+      }, 3000);
       send.click();
-      processPanel();
+      const feedback = acknowledgement();
+      if (feedback) await advance();
     }
     signal.addEventListener("abort", cancel, { once: true });
     window.addEventListener("popstate", cancel);
@@ -153,10 +226,10 @@ export function autoShare(
     document.documentElement.classList.add(PENDING_CLASS);
     observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled", "aria-disabled", "hidden"] });
     try {
-      share.click();
+      openSharePanel(share);
       processPanel();
     } catch {
-      finish({ status: "failed", message: "无法操作原生分享面板，请稍后重试。" });
+      finish({ status: "failed", message: "无法打开原生分享面板，请稍后重试。" });
     }
   });
 }

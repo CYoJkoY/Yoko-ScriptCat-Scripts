@@ -29,13 +29,21 @@ export function ensureShareSettings(): ShadowRoot {
       button,input{font:inherit}
       button{cursor:pointer;border:1px solid #50515c;border-radius:8px;padding:8px 12px;background:#30313b;color:#fff}
       button:focus-visible,input:focus-visible{outline:2px solid #25f4ee;outline-offset:3px}
-      .launcher{position:fixed;left:16px;bottom:20px;z-index:2147483646;display:flex;align-items:center;gap:6px;background:#24252f;box-shadow:0 3px 16px #0006}
+      .drawer{position:fixed;left:0;bottom:20px;width:18px;height:64px;z-index:2147483646}
+      .launcher{position:absolute;left:10px;top:10px;display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:#24252f;box-shadow:0 3px 16px #0006;transform:translateX(-50px);opacity:.16;transition:transform 280ms cubic-bezier(.2,.8,.2,1),opacity 220ms ease}
+      .drawer:hover .launcher,.launcher:focus-visible{transform:translateX(0);opacity:1}
+      .launcher svg{width:22px;height:22px}
+      @media(hover:none){.launcher{transform:translateX(-30px);opacity:.5}.launcher:focus{transform:translateX(0);opacity:1}}
+      @media(prefers-reduced-motion:reduce){.launcher{transition:none}}
       svg{width:18px;height:18px;fill:currentColor}
       .overlay{position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;padding:20px;background:#0009}
       form{width:420px;max-width:100%;max-height:calc(100vh - 40px);overflow:auto;margin:0;padding:24px;border:1px solid #50515c;border-radius:14px;background:#20212a;color:#f5f5f7;box-shadow:0 16px 64px #0008}
       h2{margin:0 0 18px;font-size:20px}
       label{display:block;font-weight:600;margin-bottom:8px}
       input{display:block;width:100%;padding:10px;border:1px solid #737481;border-radius:8px;background:#111219;color:#fff}
+      .recipient{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+      .recipient input{min-width:0;flex:1}
+      .remove-id{padding:6px 10px;flex:none}
       p{margin:10px 0;color:#c9cad2}
       .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
       .primary{background:#fe2c55;border-color:#fe2c55;font-weight:600}
@@ -44,10 +52,9 @@ export function ensureShareSettings(): ShadowRoot {
       .notice p{margin:0 0 8px;color:inherit}
       .notice button{padding:4px 9px;margin-right:6px}
     </style>
-    <button class="launcher" type="button" aria-haspopup="dialog">
+    <div class="drawer"><button class="launcher" type="button" aria-label="四连设置" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-dialog">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4l1 3 3 1 3 3-2 3 2 3-3 3-3 1-1 3h-4l-1-3-3-1-3-3 2-3-2-3 3-3 3-1zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8" fill-rule="evenodd"/></svg>
-      四连设置
-    </button>
+    </button></div>
     <div class="notice" hidden>
       <p role="status" aria-live="polite"></p>
       <button class="cancel-share" type="button" hidden>取消分享</button>
@@ -55,12 +62,13 @@ export function ensureShareSettings(): ShadowRoot {
       <button class="dismiss" type="button" aria-label="关闭提示">关闭</button>
     </div>
     <div class="overlay" hidden>
-      <form role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <form id="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <h2 id="settings-title">四连设置</h2>
-        <label for="share-ids">自动分享给这些抖音号</label>
-        <input id="share-ids" type="text" autocomplete="off" spellcheck="false" placeholder="例如：douyin_id_123" aria-describedby="share-help">
-        <p id="share-help">多个抖音号用逗号分隔。留空关闭自动分享；四连时不会弹出分享面板。</p>
-        <p>仅向原生分享面板中能确认抖音号的好友发送。</p>
+        <label id="recipients-label">自动分享给这些抖音号</label>
+        <div class="recipients" role="group" aria-labelledby="recipients-label"></div>
+        <button class="add-id" type="button">添加抖音号</button>
+        <p id="share-help">每栏填写一个抖音号。全部留空并保存可关闭自动分享。</p>
+        <p>请先在抖音中手动向该好友分享一次，使其出现在最近分享列表。脚本核对账号身份后才会发送。</p>
         <p class="feedback" role="status" aria-live="polite"></p>
         <div class="actions"><button class="cancel-settings" type="button">取消</button><button class="primary" type="submit">保存</button></div>
       </form>
@@ -69,22 +77,54 @@ export function ensureShareSettings(): ShadowRoot {
   const launcher = root.querySelector<HTMLButtonElement>(".launcher")!;
   const overlay = root.querySelector<HTMLElement>(".overlay")!;
   const form = root.querySelector<HTMLFormElement>("form")!;
-  const input = root.querySelector<HTMLInputElement>("input")!;
+  const recipients = root.querySelector<HTMLElement>(".recipients")!;
+  const inputs = (): HTMLInputElement[] => [...recipients.querySelectorAll<HTMLInputElement>("input")];
+  const addRow = (value = ""): HTMLInputElement => {
+    const row = document.createElement("div");
+    row.className = "recipient";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.placeholder = "例如：douyin_id_123";
+    input.setAttribute("aria-label", "抖音号");
+    input.setAttribute("aria-describedby", "share-help");
+    input.value = value;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "remove-id";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", "移除此抖音号");
+    remove.addEventListener("click", () => {
+      const position = inputs().indexOf(input);
+      row.remove();
+      const remaining = inputs();
+      (remaining[Math.min(position, remaining.length - 1)] ?? addRow()).focus();
+    });
+    row.append(input, remove);
+    recipients.append(row);
+    return input;
+  };
   const feedback = root.querySelector<HTMLElement>(".feedback")!;
   let previousFocus: HTMLElement | null = null;
   const close = (): void => {
     overlay.hidden = true;
+    launcher.setAttribute("aria-expanded", "false");
     if (previousFocus?.isConnected) previousFocus.focus();
     else launcher.focus();
   };
   const open = (): void => {
     if (!overlay.hidden) return;
     previousFocus = (root.activeElement ?? document.activeElement) as HTMLElement | null;
-    input.value = readShareIds().join(", ");
+    recipients.replaceChildren();
+    const ids = readShareIds();
+    for (const id of ids.length ? ids : [""]) addRow(id);
     feedback.textContent = "";
     overlay.hidden = false;
-    input.focus();
+    launcher.setAttribute("aria-expanded", "true");
+    inputs()[0].focus();
   };
+  root.querySelector(".add-id")!.addEventListener("click", () => addRow().focus());
   launcher.addEventListener("click", open);
   root.querySelector(".open-settings")!.addEventListener("click", open);
   root.querySelector(".cancel-settings")!.addEventListener("click", close);
@@ -109,13 +149,13 @@ export function ensureShareSettings(): ShadowRoot {
   });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    const ids = parseIds(input.value);
+    const ids = [...new Set(inputs().map((input) => input.value.trim().replace(/^@/, "").toLowerCase()).filter(Boolean))];
     if (ids.some((id) => !/^[\w.-]{2,30}$/.test(id))) {
       feedback.textContent = "抖音号需为 2–30 位字母、数字、下划线、点或短横线，请检查后保存。";
       return;
     }
     try {
-      window.localStorage.setItem(SETTINGS_KEY, ids.join(","));
+      window.localStorage.setItem(SETTINGS_KEY, ids.join("\n"));
       close();
       showShareNotice(ids.length ? "自动分享设置已保存，下次四连时生效。" : "自动分享已关闭，四连时不会弹出分享面板。");
     } catch {
