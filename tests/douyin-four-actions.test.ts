@@ -32,7 +32,7 @@ describe("Douyin action count parsing", () => {
 });
 
 describe("recent share friends", () => {
-  it("lists avatar contacts in display order and skips the overflow control", () => {
+  it("preserves same-name contacts in display order and skips the overflow control", () => {
     document.body.innerHTML = `
       <div data-e2e="video-share-container" class="share-list">
         <button><img alt="小明"><span>小明</span></button>
@@ -42,7 +42,7 @@ describe("recent share friends", () => {
       </div>
     `;
     const contacts = findRecentContacts(document, 6);
-    expect(contacts.map((contact) => contact.key)).toEqual(["小明", "小红"]);
+    expect(contacts.map((contact) => contact.key)).toEqual(["小明", "小红", "小明"]);
   });
 
   it("identifies a contact by its explicit Douyin ID", () => {
@@ -304,8 +304,7 @@ describe("Douyin action bar integration", () => {
       const panel = document.createElement("div");
       panel.dataset["e2e"] = "video-share-container";
       panel.innerHTML = `
-        <button data-douyin-id="unique_88"><img alt="好友"></button>
-        <button data-e2e="share-friend-send">发送</button>
+        <div data-douyin-id="unique_88"><img alt="好友"><button data-e2e="share-friend-send">发送</button></div>
       `;
       panel.querySelector("[data-e2e='share-friend-send']")!.addEventListener("click", () => {
         sends += 1;
@@ -321,7 +320,7 @@ describe("Douyin action bar integration", () => {
     const button = document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!;
     button.click();
     button.click();
-    await new Promise((resolve) => window.setTimeout(resolve, 200));
+    await vi.waitFor(() => expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(true));
     expect(sends).toBe(1);
     expect(document.getElementById("yoko-douyin-four-actions-settings")?.shadowRoot?.querySelector(".notice [role='status']")?.textContent)
       .toContain("unique_88");
@@ -339,8 +338,8 @@ describe("Douyin action bar integration", () => {
     `;
     const panel = document.createElement("div");
     panel.dataset["e2e"] = "video-share-container";
-    panel.innerHTML = `<button data-douyin-id="unique_88"><img alt="好友"></button>
-      <button data-e2e="share-friend-send" disabled>发送</button><button aria-label="关闭">关闭</button>`;
+    panel.innerHTML = `<div data-douyin-id="unique_88"><img alt="好友"><button data-e2e="share-friend-send" disabled>发送</button></div>
+      <button aria-label="关闭">关闭</button>`;
     const send = panel.querySelector<HTMLButtonElement>('[data-e2e="share-friend-send"]')!;
     const sends = vi.fn();
     send.addEventListener("click", sends);

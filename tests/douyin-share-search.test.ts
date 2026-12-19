@@ -86,6 +86,84 @@ function searchablePanel(accounts = Array.from({ length: 8 }, (_, index) => `fri
 }
 
 describe("native recipient search", () => {
+  it("sends eight UID-only same-name rows without filtering or fetching unrelated profiles", async () => {
+    const page = searchablePanel();
+    page.hideIds();
+    page.render(page.accounts);
+    const hideProfiles = (): void => {
+      for (const row of page.results.children) {
+        Object.defineProperty(row, "__reactProps$fixture", { configurable: true, value: {} });
+        row.querySelector("a")!.removeAttribute("href");
+      }
+    };
+    hideProfiles();
+    page.onSend.mockImplementation(hideProfiles);
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(2500);
+    const result = await pending;
+    expect(result.status).toBe("sent");
+    expect(page.sent).toEqual(page.accounts);
+    expect(page.searched).toEqual([]);
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(8);
+    expect(result.recipients?.map((recipient) => recipient.status)).toEqual(Array(8).fill("sent"));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not use a nickname alone as proof of a configured account", async () => {
+    const page = searchablePanel(["friend_0"]);
+    page.hideIds();
+    page.panel.querySelector("input")!.remove();
+    for (const row of page.results.children) {
+      Object.defineProperty(row, "__reactProps$fixture", { configurable: true, value: {} });
+      row.querySelector("a")!.removeAttribute("href");
+    }
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      status_code: 0, user_list: [{ user_info: {
+        unique_id: "friend_0", sec_uid: "expected_sec", nickname: "好友昵称",
+      } }],
+    })));
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect((await pending).status).toBe("failed");
+    expect(page.sent).toEqual([]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("continues to a later panel identity when an earlier account lookup never settles", async () => {
+    const page = searchablePanel(["friend_0", "friend_1"]);
+    page.render(["friend_1"]);
+    page.setResults(() => ["friend_1"]);
+    const request = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(11_000);
+    const result = await pending;
+    expect(result.status).toBe("submitted");
+    expect(page.sent).toEqual(["friend_1"]);
+    expect(result.recipients).toEqual([
+      { douyinId: "friend_0", status: "failed", reason: expect.any(String) },
+      { douyinId: "friend_1", status: "sent" },
+    ]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not request account lookup when the caller has already cancelled", async () => {
+    controller.abort();
+    expect(await resolveShareAccount("friend_0", controller.signal)).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("bounds an account response body that never finishes", async () => {
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: () => new Promise(() => {}) } as unknown as Response);
+    const pending = resolveShareAccount("friend_0", controller.signal);
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(await pending).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("searches exact configured IDs past the three recent contacts, without opening profiles or fetching unrelated users", async () => {
     const page = searchablePanel();
     const request = vi.spyOn(globalThis, "fetch");
@@ -109,7 +187,7 @@ describe("native recipient search", () => {
     const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
     await vi.advanceTimersByTimeAsync(20_000);
     const result = await pending;
-    expect(result.status, result.message).toBe("sent");
+    expect(result.status, result.message).toBe("submitted");
     expect(page.sent).toEqual(page.accounts);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -130,16 +208,31 @@ describe("native recipient search", () => {
     expect(await resolveShareAccount("friend_0", controller.signal)).toBeNull();
   });
 
-  it.each(["missing", "duplicate", "nickname"])("does not send if a target search is %s", async (scenario) => {
+  it("continues with later recipients when one search result is unavailable", async () => {
     const page = searchablePanel();
-    page.setResults((query) => query !== "friend_3" ? [query]
-      : scenario === "duplicate" ? [query, query] : scenario === "nickname" ? ["different_99"] : []);
+    page.setResults((query) => query === "friend_3" ? [] : [query]);
     const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
     await vi.advanceTimersByTimeAsync(60_000);
     const result = await pending;
-    expect(result.status).toBe("failed");
-    expect(result.message).toContain(scenario === "missing" || scenario === "duplicate" ? "friend_3" : "未找到");
-    expect(page.sent).toEqual([]);
+    expect(result.status).toBe("submitted");
+    expect(result.message).toContain("friend_3");
+    expect(page.sent).toEqual(page.accounts.filter((id) => id !== "friend_3"));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("matches a panel row by its own user ID without relying on panel search", async () => {
+    const page = searchablePanel(["friend_0"]);
+    page.hideIds();
+    page.render(["friend_0"]);
+    page.panel.querySelector("input")!.remove();
+    const request = vi.spyOn(globalThis, "fetch");
+    const pending = autoShare(page.share, ["friend_0"], controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(3000);
+    const result = await pending;
+    expect(result.status).toBe("sent");
+    expect(page.sent).toEqual(["friend_0"]);
+    expect(page.searched).toEqual([]);
+    expect(request).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -164,15 +257,16 @@ describe("native recipient search", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("does not fetch every unknown recent contact when the panel has no search field", async () => {
+  it("resolves only the configured account when the panel has no search field", async () => {
     const page = searchablePanel();
     page.hideIds();
     page.panel.querySelector("input")!.remove();
     const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
-    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
-    await vi.advanceTimersByTimeAsync(8000);
+    const pending = autoShare(page.share, ["friend_0"], controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(16_000);
     expect((await pending).status).toBe("failed");
-    expect(request).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(new URL(String(request.mock.calls[0][0])).searchParams.get("keyword")).toBe("friend_0");
     expect(page.sent).toEqual([]);
   });
 
@@ -189,25 +283,15 @@ describe("native recipient search", () => {
     expect(page.searched).toEqual(["nick_friend_0"]);
   });
 
-  it.each(["profile conflict", "new identity"])("rejects a %s between preflight and sending", async (scenario) => {
+  it("does not repeat the account lookup across identity checks", async () => {
     const page = searchablePanel(["friend_0", "friend_1"]);
-    let firstQueries = 0;
-    page.panel.querySelector("input")!.addEventListener("input", () => {
-      if (page.panel.querySelector("input")!.value !== "nick_friend_0" || ++firstQueries !== 2) return;
-      window.setTimeout(() => {
-        const row = page.results.firstElementChild!;
-        row.querySelector("a")!.setAttribute("href", "/user/changed_identity");
-        if (scenario === "new identity") Object.defineProperty(row, "__reactProps$fixture", {
-          value: { user: { sec_uid: "changed_identity", unique_id: "friend_0" } },
-        });
-      }, 150);
-    });
+    const request = vi.spyOn(globalThis, "fetch");
     const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(10_000);
     const result = await pending;
-    expect(result.status).toBe("failed");
-    expect(result.message).toContain("friend_0");
-    expect(page.sent).toEqual([]);
+    expect(result.status).toBe("sent");
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(page.sent).toEqual(["friend_0", "friend_1"]);
   });
 
   it("does not send another message to a row that already says 捎句话", async () => {
@@ -220,7 +304,7 @@ describe("native recipient search", () => {
     expect(page.onSend).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps three submissions when the fourth search no longer matches after preflight", async () => {
+  it("continues after the fourth search stops matching", async () => {
     const page = searchablePanel();
     page.onSend.mockImplementation(() => {
       if (page.sent.length === 3) page.setResults((query) => query === "friend_3" ? ["different_99"] : [query]);
@@ -228,10 +312,10 @@ describe("native recipient search", () => {
     const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
     await vi.advanceTimersByTimeAsync(60_000);
     const result = await pending;
-    expect(result.status).toBe("failed");
+    expect(result.status).toBe("submitted");
     expect(result.message).toContain("friend_3");
-    expect(result.message).toContain("3/8");
-    expect(page.sent).toEqual(page.accounts.slice(0, 3));
+    expect(result.message).toContain("7/8");
+    expect(page.sent).toEqual(page.accounts.filter((id) => id !== "friend_3"));
     expect(vi.getTimerCount()).toBe(0);
   });
 

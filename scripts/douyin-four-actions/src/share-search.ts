@@ -25,6 +25,7 @@ function validAccount(value: unknown): value is string {
  * Douyin ID must first be mapped to the friend's nickname and sec_uid.
  */
 export async function resolveShareAccount(douyinId: string, signal: AbortSignal): Promise<ShareAccount | null> {
+  if (signal.aborted) return null;
   const url = new URL("/aweme/v1/web/discover/search/", location.origin);
   url.search = new URLSearchParams({
     device_platform: "webapp",
@@ -38,15 +39,22 @@ export async function resolveShareAccount(douyinId: string, signal: AbortSignal)
     offset: "0",
     count: "20",
   }).toString();
+  const request = new AbortController();
+  let interrupt!: () => void;
+  const interrupted = new Promise<null>((resolve) => { interrupt = () => resolve(null); });
+  const abort = (): void => { request.abort(); interrupt(); };
+  const timeout = window.setTimeout(abort, 5000);
+  signal.addEventListener("abort", abort, { once: true });
   try {
-    const response = await fetch(url, { credentials: "same-origin", signal });
-    if (!response.ok) return null;
-    const data = await response.json() as { status_code?: number; user_list?: Array<{ user_info?: Record<string, unknown> }> };
+    const response = await Promise.race([fetch(url, { credentials: "same-origin", signal: request.signal }), interrupted]);
+    if (!response?.ok) return null;
+    const data = await Promise.race([response.json(), interrupted]) as { status_code?: number; user_list?: Array<{ user_info?: Record<string, unknown> }> } | null;
+    if (!data) return null;
     if (data.status_code !== undefined && data.status_code !== 0) return null;
     const matches = (data.user_list ?? []).flatMap((item) => {
       const user = item.user_info;
       if (!user) return [];
-      const account = user["unique_id"];
+      const account = user["unique_id"] || user["short_id"];
       const secUid = user["sec_uid"];
       const nickname = user["nickname"];
       const userId = user["uid"] ?? user["user_id"];
@@ -60,6 +68,9 @@ export async function resolveShareAccount(douyinId: string, signal: AbortSignal)
     return matches.length === 1 && identities.size === 1 ? matches[0] : null;
   } catch {
     return null;
+  } finally {
+    window.clearTimeout(timeout);
+    signal.removeEventListener("abort", abort);
   }
 }
 
