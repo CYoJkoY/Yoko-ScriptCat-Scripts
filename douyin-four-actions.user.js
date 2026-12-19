@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.5.4
+// @version      1.5.5
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示四项计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
@@ -193,6 +193,9 @@
   // scripts/douyin-four-actions/src/auto-share.ts
   var PENDING_CLASS = "yoko-douyin-background-share";
   var OWNED_ATTRIBUTE = "data-yoko-background-share";
+  var POLL_INTERVAL_MS = 250;
+  var SEND_ACK_TIMEOUT_MS = 600;
+  var LIST_PATIENCE_MS = 45e3;
   function installBackgroundStyle() {
     if (document.getElementById(`${PENDING_CLASS}-style`)) return;
     const style = document.createElement("style");
@@ -240,12 +243,22 @@
       let contactsFound = false;
       let identitiesFound = false;
       let rechecking = false;
+      let lastSignature = "";
+      let waitLimit = 8e3;
       const observer = new MutationObserver(processPanel);
       let timer = window.setTimeout(() => {
         const message = !panel ? "自动分享失败：原生分享面板未打开。请先悬停原版分享按钮，确认已登录且能看到好友。" : planned ? "自动分享失败：已匹配账号，但没有可用的发送按钮。请先使用原版分享按钮检查好友列表。" : !contactsFound ? "自动分享失败：面板中没有可用好友。请先手动向目标好友分享一次，再重试。" : !identitiesFound ? "自动分享失败：无法核对好友抖音号，账号资料可能不可用。请确认已登录并先手动分享给该好友。" : `自动分享失败：最近分享列表中未找到抖音号 ${missing.join("、")}。请核对账号并先手动向该好友分享一次。`;
         finish({ status: "failed", message });
-      }, 8e3);
-      const poll = window.setInterval(processPanel, 250);
+      }, waitLimit);
+      const poll = window.setInterval(processPanel, POLL_INTERVAL_MS);
+      function contactSignature(contacts) {
+        return contacts.map((contact) => `${contact.key}:${identify(contact) ?? ""}:${contact.sendButton ? 1 : 0}`).join("|");
+      }
+      function armDeadline() {
+        waitLimit = LIST_PATIENCE_MS;
+        window.clearTimeout(timer);
+        timer = window.setTimeout(finishWaiting, LIST_PATIENCE_MS);
+      }
       function identify(contact) {
         return contact.douyinId ?? (contact.secUid ? verifiedIds.get(contact.secUid) ?? null : null);
       }
@@ -301,9 +314,10 @@
         return { status: "submitted", message: `已提交自动分享（${submitted}/${ids.length} 个账号），请在抖音消息中核对发送结果。` };
       }
       function finishWaiting() {
+        const waited = Math.round(waitLimit / 1e3);
         finish(rechecking ? {
           status: "failed",
-          message: `等待分享面板刷新超时：无法核对抖音号 ${ids[next]}，已停止发送（已提交 ${submitted}/${ids.length} 个账号）。`
+          message: `等待分享面板刷新超时：${waited} 秒内没有变化，无法核对抖音号 ${ids[next]}，已停止发送（已提交 ${submitted}/${ids.length} 个账号）。`
         } : submittedResult());
       }
       function cancel() {
@@ -344,8 +358,7 @@
           if (!feedback2) return;
           confirmed += direct ? 1 : ids.length;
           waiting = false;
-          window.clearTimeout(timer);
-          timer = window.setTimeout(finishWaiting, 8e3);
+          armDeadline();
         }
         if (planned && next === (direct ? ids.length : 1)) {
           finish(confirmed === ids.length ? { status: "sent", message: `抖音已确认分享成功：${ids.join("、")}。` } : submittedResult());
@@ -359,6 +372,11 @@
         panel = currentPanel;
         panel.setAttribute(OWNED_ATTRIBUTE, "");
         let contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
+        const signature = contactSignature(contacts);
+        if (signature !== lastSignature) {
+          lastSignature = signature;
+          if (planned && rechecking) armDeadline();
+        }
         if (!planned || direct) {
           rechecking = direct;
           const pending = lookupUnknown(contacts);
@@ -427,9 +445,9 @@
         window.clearTimeout(timer);
         timer = window.setTimeout(() => {
           waiting = false;
-          timer = window.setTimeout(finishWaiting, 8e3);
+          armDeadline();
           processPanel();
-        }, 3e3);
+        }, SEND_ACK_TIMEOUT_MS);
         send.click();
         const feedback = acknowledgement();
         if (feedback) await advance();
