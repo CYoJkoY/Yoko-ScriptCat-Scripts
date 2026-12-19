@@ -19,12 +19,14 @@ beforeEach(() => {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
   } });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")));
 });
 
 afterEach(() => {
   controller.abort();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function fixture(ids = ["unique_88"], feedback = "分享成功") {
@@ -34,16 +36,17 @@ function fixture(ids = ["unique_88"], feedback = "分享成功") {
   const panel = document.createElement("div");
   panel.dataset["e2e"] = "video-share-container";
   const selections: string[] = [];
+  const sends: HTMLButtonElement[] = [];
   for (const id of ids) {
-    const contact = document.createElement("button");
+    const contact = document.createElement("div");
     contact.dataset["douyinId"] = id;
-    contact.innerHTML = `<img alt="${id}">`;
-    contact.addEventListener("click", () => selections.push(id));
+    contact.innerHTML = `<img alt="${id}"><button data-e2e="share-friend-send">分享</button>`;
+    const send = contact.querySelector<HTMLButtonElement>("button")!;
+    sends.push(send);
+    send.addEventListener("click", () => selections.push(id));
     panel.append(contact);
   }
-  const send = document.createElement("button");
-  send.dataset["e2e"] = "share-friend-send";
-  const sendClick = vi.fn(() => {
+  const sendClick = vi.fn((event?: Event) => {
     if (feedback) {
       const status = document.createElement("p");
       status.setAttribute("role", "status");
@@ -51,13 +54,13 @@ function fixture(ids = ["unique_88"], feedback = "分享成功") {
       document.body.append(status);
     }
   });
-  send.addEventListener("click", sendClick);
+  sends.forEach((send) => send.addEventListener("click", sendClick));
   const close = document.createElement("button");
   close.setAttribute("aria-label", "关闭");
   close.addEventListener("click", () => panel.remove());
-  panel.append(send, close);
+  panel.append(close);
   share.addEventListener("click", () => document.body.append(panel));
-  return { share, panel, send, sendClick, selections };
+  return { share, panel, send: sends[0], sendClick, selections };
 }
 
 function submitSettings(form: HTMLFormElement): void {
@@ -65,6 +68,44 @@ function submitSettings(form: HTMLFormElement): void {
 }
 
 describe("background native sharing", () => {
+  it.each([false, true])("rechecks a legacy selection after clicking the row, replaced: %s", async (replaced) => {
+    const share = document.createElement("button");
+    share.dataset["e2e"] = "video-player-share";
+    const panel = document.createElement("div");
+    panel.dataset["e2e"] = "video-share-container";
+    panel.innerHTML = '<div role="option" data-douyin-id="friend_0" aria-selected="false"><img alt="好友"></div><button data-e2e="share-send">发送</button>';
+    const row = panel.querySelector<HTMLElement>('[role="option"]')!;
+    row.addEventListener("click", () => {
+      row.setAttribute("aria-selected", "true");
+      if (replaced) row.dataset["douyinId"] = "other_99";
+    });
+    const send = vi.fn(() => {
+      const feedback = document.createElement("div");
+      feedback.setAttribute("role", "status");
+      feedback.textContent = "分享成功";
+      document.body.append(feedback);
+    });
+    panel.querySelector("button")!.addEventListener("click", send);
+    document.body.append(share);
+    share.addEventListener("click", () => document.body.append(panel));
+    const pending = autoShare(share, ["friend_0"], controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect((await pending).status).toBe(replaced ? "failed" : "sent");
+    expect(send).toHaveBeenCalledTimes(replaced ? 0 : 1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("finishes each account with a failure when the native panel never opens", async () => {
+    const share = document.createElement("button");
+    document.body.append(share);
+    const pending = autoShare(share, ["friend_0", "friend_1"], controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(31_000);
+    const result = await pending;
+    expect(result.status).toBe("failed");
+    expect(result.recipients?.map((recipient) => recipient.status)).toEqual(["failed", "failed"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("does not open a share panel without configured recipients", async () => {
     const { share, panel, sendClick } = fixture();
     const result = await autoShare(share, [], controller.signal, () => true);
@@ -77,7 +118,9 @@ describe("background native sharing", () => {
     const { share, panel, send, sendClick } = fixture();
     let visibility = "";
     send.addEventListener("click", () => { visibility = getComputedStyle(panel).visibility; });
-    const result = await autoShare(share, ["unique_88"], controller.signal, () => true);
+    const pending = autoShare(share, ["unique_88"], controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(500);
+    const result = await pending;
     expect(visibility).toBe("hidden");
     expect(result.status).toBe("sent");
     expect(sendClick).toHaveBeenCalledTimes(1);
@@ -86,21 +129,25 @@ describe("background native sharing", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("requires every configured account and searches past the first six contacts", async () => {
+  it("sends to each configured account independently past the first six contacts", async () => {
     const ids = Array.from({ length: 8 }, (_, index) => `friend_${index}`);
     const { share, selections, sendClick } = fixture(ids);
-    expect((await autoShare(share, [ids[0], ids[7]], controller.signal, () => true)).status).toBe("sent");
+    const pending = autoShare(share, [ids[0], ids[7]], controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await pending).status).toBe("sent");
     expect(selections).toEqual([ids[0], ids[7]]);
-    expect(sendClick).toHaveBeenCalledTimes(1);
+    expect(sendClick).toHaveBeenCalledTimes(2);
   });
 
-  it("does not partially send when an account is missing and cleans up on timeout", async () => {
+  it("continues after an account is missing and reports the partial result", async () => {
     const { share, panel, selections, sendClick } = fixture();
     const pending = autoShare(share, ["unique_88", "missing_99"], controller.signal, () => true);
-    await vi.advanceTimersByTimeAsync(8000);
-    expect((await pending).status).toBe("failed");
-    expect(selections).toEqual([]);
-    expect(sendClick).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(16_000);
+    const result = await pending;
+    expect(result.status).toBe("submitted");
+    expect(result.message).toContain("missing_99");
+    expect(selections).toEqual(["unique_88"]);
+    expect(sendClick).toHaveBeenCalledTimes(1);
     expect(panel.isConnected).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -126,7 +173,9 @@ describe("background native sharing", () => {
 
   it("reports a native sending failure without retrying", async () => {
     const { share, sendClick } = fixture(["unique_88"], "发送失败");
-    expect((await autoShare(share, ["unique_88"], controller.signal, () => true)).status).toBe("failed");
+    const pending = autoShare(share, ["unique_88"], controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect((await pending).status).toBe("failed");
     expect(sendClick).toHaveBeenCalledTimes(1);
   });
 
@@ -342,22 +391,23 @@ describe("current native share layout", () => {
     const ids = [...accounts.slice(0, 4), ...accounts.slice(4, 10).reverse()];
     const { share, sent } = windowedPanel(accounts, refresh);
     const pending = autoShare(share, ids, controller.signal, () => true);
-    await vi.advanceTimersByTimeAsync(10_000);
+    for (let elapsed = 0; elapsed < 10_000; elapsed += 1000) await vi.advanceTimersByTimeAsync(1000);
     const result = await pending;
     expect(result.status, result.message).toBe("sent");
     expect(sent).toEqual(ids);
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("checks the whole scrollable list before sending and reports a missing account", async () => {
+  it("sends available accounts while traversing the list and reports a missing account independently", async () => {
     const accounts = Array.from({ length: 9 }, (_, index) => `friend_${index}`);
     const { share, sent } = windowedPanel(accounts);
     const pending = autoShare(share, [...accounts, "missing_99"], controller.signal, () => true);
     await vi.advanceTimersByTimeAsync(60_000);
     const result = await pending;
-    expect(result.status).toBe("failed");
+    expect(result.status).toBe("submitted");
     expect(result.message).toContain("missing_99");
-    expect(sent).toEqual([]);
+    expect(sent).toEqual(accounts);
+    expect(result.recipients?.at(-1)).toMatchObject({ douyinId: "missing_99", status: "failed" });
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -372,19 +422,21 @@ describe("current native share layout", () => {
     });
     const pending = autoShare(share, ids, controller.signal, () => true);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect((await pending).status).toBe("failed");
-    expect(sent).toEqual([]);
+    const result = await pending;
+    expect(result.status).toBe("submitted");
+    expect(sent).toEqual(ids.filter((id) => id !== "friend_4"));
+    expect(result.recipients?.[4]).toMatchObject({ douyinId: "friend_4", status: "failed" });
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("cleans up when cancelled during the initial list traversal", async () => {
+  it("cleans up when cancelled during list traversal and preserves earlier sends", async () => {
     const ids = Array.from({ length: 9 }, (_, index) => `friend_${index}`);
     const { share, viewport, sent } = windowedPanel(ids);
     viewport.addEventListener("scroll", () => controller.abort());
     const pending = autoShare(share, ids, controller.signal, () => true);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect((await pending).status).toBe("cancelled");
-    expect(sent).toEqual([]);
+    expect((await pending).status).toBe("submitted");
+    expect(sent).toEqual(ids.slice(0, 4));
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -416,10 +468,10 @@ describe("current native share layout", () => {
     const pending = autoShare(share, ids, controller.signal, () => true);
     await vi.advanceTimersByTimeAsync(60_000);
     const result = await pending;
-    expect(result.status).toBe("failed");
+    expect(result.status).toBe("submitted");
     expect(result.message).toContain("friend_4");
-    expect(result.message).toContain("4/9");
-    expect(sent).toEqual(ids.slice(0, 4));
+    expect(result.message).toContain("8/9");
+    expect(sent).toEqual(ids.filter((id) => id !== "friend_4"));
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -452,6 +504,7 @@ describe("current native share layout", () => {
     const click = vi.spyOn(share, "click");
     const pending = autoShare(share, ["first_88", "second_99"], controller.signal, () => true);
     expect(findSharePanel()).toBe(panel);
+    await vi.advanceTimersByTimeAsync(1000);
     const result = await pending;
     expect(result.status).toBe("sent");
     expect(sends.map((send) => send.mock.calls.length)).toEqual([1, 1]);
@@ -460,11 +513,11 @@ describe("current native share layout", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("resolves a profile sec_uid to an exact Douyin account before sending", async () => {
+  it("resolves only the configured account and matches the panel sec_uid before sending", async () => {
     const { share, panel, sends } = floatingPanel(["first_88"]);
     Object.defineProperty(panel.children[1], "__reactProps$fixture", { configurable: true, value: {} });
     const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
-      status_code: 0, user: { sec_uid: "sec_0", unique_id: "first_88" },
+      status_code: 0, user_list: [{ user_info: { sec_uid: "sec_0", unique_id: "first_88", nickname: "同名好友" } }],
     }), { status: 200 }));
     const pending = autoShare(share, ["first_88"], controller.signal, () => true);
     for (let step = 0; step < 5; step++) await vi.advanceTimersByTimeAsync(500);
@@ -473,8 +526,8 @@ describe("current native share layout", () => {
     expect(sends[0]).toHaveBeenCalledTimes(1);
     const url = new URL(String(request.mock.calls[0][0]));
     expect(url.origin).toBe(location.origin);
-    expect(url.pathname).toBe("/aweme/v1/web/user/profile/other/");
-    expect(url.searchParams.get("sec_user_id")).toBe("sec_0");
+    expect(url.pathname).toBe("/aweme/v1/web/discover/search/");
+    expect(url.searchParams.get("keyword")).toBe("first_88");
     expect(request).toHaveBeenCalledTimes(1);
   });
 
@@ -504,14 +557,14 @@ describe("current native share layout", () => {
     expect(findRecentContacts(panel)[0].douyinId).toBe("friend_88");
   });
 
-  it("stops with a useful missing-account reason and sends nothing to other recent friends", async () => {
+  it("reports a missing account after sending only the other configured friend", async () => {
     const { share, sends } = floatingPanel();
     const pending = autoShare(share, ["first_88", "missing_99"], controller.signal, () => true);
-    await vi.advanceTimersByTimeAsync(8000);
+    await vi.advanceTimersByTimeAsync(20_000);
     const result = await pending;
-    expect(result.status).toBe("failed");
+    expect(result.status).toBe("submitted");
     expect(result.message).toContain("missing_99");
-    expect(sends.every((send) => send.mock.calls.length === 0)).toBe(true);
+    expect(sends.map((send) => send.mock.calls.length)).toEqual([1, 0]);
   });
 
   it("reports submitted when only one of two per-friend sends is acknowledged", async () => {
@@ -549,7 +602,7 @@ describe("current native share layout", () => {
     await vi.advanceTimersByTimeAsync(0);
     panel.querySelector<HTMLElement>("[data-douyin-id]")!.dataset["douyinId"] = "someone_else";
     send.disabled = false;
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(16_000);
     expect((await pending).status).toBe("failed");
     expect(sendClick).not.toHaveBeenCalled();
   });
@@ -576,7 +629,7 @@ describe("current native share layout", () => {
       const refreshedSend = vi.fn(() => { refreshedButton.textContent = "已分享"; });
       refreshedButton.addEventListener("click", refreshedSend);
       Object.defineProperty(refreshed, "__reactProps$fixture", { value: { user: {
-        sec_uid: "sec_3", ...(scenario === "wrong account" ? { unique_id: "different_11" } : {}),
+        sec_uid: "sec_3", unique_id: scenario === "wrong account" ? "different_11" : "fourth_11",
       } } });
       sends[2].mockImplementation(() => {
         panel.children[3].querySelector("button")!.textContent = "已分享";
@@ -588,7 +641,7 @@ describe("current native share layout", () => {
       });
 
       const pending = autoShare(share, ids, controller.signal, () => true);
-      await vi.advanceTimersByTimeAsync(200);
+      await vi.advanceTimersByTimeAsync(700);
       expect(sends.map((send) => send.mock.calls.length)).toEqual([1, 1, 1, 0, 0]);
       expect(refreshedSend).not.toHaveBeenCalled();
       if (scenario === "cancelled") controller.abort();
@@ -597,7 +650,7 @@ describe("current native share layout", () => {
 
       expect(sends.map((send) => send.mock.calls.length)).toEqual([1, 1, 1, 0, 0]);
       expect(refreshedSend).toHaveBeenCalledTimes(scenario === "restored" ? 1 : 0);
-      expect(result.status, result.message).toBe(scenario === "restored" ? "sent" : scenario === "cancelled" ? "submitted" : "failed");
+      expect(result.status, result.message).toBe(scenario === "restored" ? "sent" : "submitted");
       if (scenario !== "restored") expect(result.message).toContain("3/4");
       expect(vi.getTimerCount()).toBe(0);
     },

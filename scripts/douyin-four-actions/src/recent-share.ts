@@ -123,7 +123,6 @@ function rowSend(row: HTMLElement): HTMLElement | null {
  */
 export function findRecentContacts(root: ParentNode, limit = 6): RecentContact[] {
   const contacts: RecentContact[] = [];
-  const seen = new Set<string>();
   const sharePanel = root instanceof Document
     ? findSharePanel()
     : root;
@@ -144,15 +143,12 @@ export function findRecentContacts(root: ParentNode, limit = 6): RecentContact[]
     if (!hasAvatar || element.querySelectorAll("img").length > 1) continue;
     const label = contactLabel(element);
     const identity = contactIdentity(element);
-    const key = identity.secUid ?? identity.douyinId ?? label;
+    const userId = contactUserId(element);
+    const key = identity.secUid ?? identity.douyinId ?? userId ?? label;
     if (!key || SKIP_LABEL.test(label)) continue;
-    if (!identity.secUid && !identity.douyinId) {
-      if (seen.has(label)) continue;
-      seen.add(label);
-    }
     contacts.push({
       key, ...identity, element, nickname: contactNickname(element),
-      sendButton: rowSend(element), userId: contactUserId(element),
+      sendButton: rowSend(element), userId,
     });
     if (contacts.length === limit) break;
   }
