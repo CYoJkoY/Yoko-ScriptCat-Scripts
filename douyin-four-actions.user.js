@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.5.0
+// @version      1.5.1
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示四项计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@main/dist/douyin-four-actions.user.js
@@ -319,10 +319,6 @@
           return;
         }
         const currentPanel = findSharePanel();
-        if (panel && currentPanel !== panel) {
-          cancel();
-          return;
-        }
         if (!currentPanel) return;
         panel = currentPanel;
         panel.setAttribute(OWNED_ATTRIBUTE, "");
@@ -373,21 +369,22 @@
           cancel();
           return;
         }
-        if (!direct) {
-          const currentContacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
-          if (!planned.every((target2) => currentContacts.some(
-            (contact) => contact.key === target2.key && contact.element === target2.element
-          ))) {
-            cancel();
+        const currentContacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
+        if (!direct && !planned.every((target2) => currentContacts.some(
+          (contact) => contact.key === target2.key && contact.douyinId === target2.douyinId && (contact.douyinId !== null || contact.secUid === target2.secUid)
+        ))) {
+          finish({ status: "failed", message: "分享面板刷新后无法再次核对已选好友身份，已停止发送。" });
+          return;
+        }
+        let target = null;
+        if (direct) {
+          const candidate = currentContacts.find((contact) => contact.key === planned?.[next]?.key);
+          const verified = candidate && (candidate.douyinId === ids[next] || !candidate.douyinId && candidate.secUid === planned[next]?.secUid);
+          if (!candidate || !verified) {
+            finish({ status: "failed", message: "分享面板刷新后无法核对目标好友，已停止发送。" });
             return;
           }
-        }
-        const target = direct ? planned[next] : null;
-        if (target && !findRecentContacts(panel, Number.MAX_SAFE_INTEGER).some(
-          (contact) => contact.key === target.key && contact.sendButton === target.sendButton
-        )) {
-          cancel();
-          return;
+          target = candidate;
         }
         const send = target?.sendButton ?? panel.querySelector('[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]');
         if (!send || !send.isConnected || send.matches(":disabled,[aria-disabled='true']")) return;
@@ -611,6 +608,12 @@
   var actionNames = Object.keys(LABELS);
   var completedVideos = /* @__PURE__ */ new WeakSet();
   var sharing = null;
+  var ACTIVE_VIDEO_SELECTOR = '[data-e2e="feed-active-video"], [data-e2e="sliderVideo"]';
+  function isSameVideo(currentLike, originalVideo) {
+    if (!currentLike) return false;
+    if (!originalVideo) return false;
+    return currentLike.closest(ACTIVE_VIDEO_SELECTOR) === originalVideo;
+  }
   function normalize(value) {
     return value.replace(/[\s·:：]/g, "").toLowerCase();
   }
@@ -791,6 +794,7 @@
     button.addEventListener("click", async () => {
       if (sharing) return;
       const currentActions = findActions(document) ?? actions;
+      const originalVideo = currentActions.like.closest(ACTIVE_VIDEO_SELECTOR);
       let recommendTriggered = false;
       for (const action of actionNames) {
         const element = currentActions[action];
@@ -815,7 +819,7 @@
           currentActions.share,
           readShareIds(),
           controller.signal,
-          () => currentActions.like.isConnected && findActions(document)?.like === currentActions.like
+          () => isSameVideo(findActions(document)?.like, originalVideo)
         ) : { status: "failed", message: "未找到当前视频的分享按钮，请稍后重试。" };
       } catch {
         result = { status: "failed", message: "自动分享失败，请稍后重试。" };
