@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Chat Turbo Engine
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      0.23.46
+// @version      0.23.47
 // @description  跨平台 AI 对话加速：常驻统计 + 完整消息提取 + YAML 交接 + 多平台适配 + 长代码折叠 + 自适应脱水 + 推理强度记忆 + 元宝原子工具记忆 + 新对话快捷键覆盖
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/ai-chat-turbo-engine.user.js
@@ -5457,6 +5457,7 @@ ${CODE_FENCE}
     let boundaryRerunTimer = 0;
     let boundaryReruns = 0;
     let boundaryTrigger = null;
+    let boundaryChatGptControls = [];
     const YUANBAO_APPLIED_WINDOW_MS = 15e3;
     const REASONING_RESTORE_TIMEOUT_MS = 1e4;
     const BOUNDARY_RERUN_LIMIT = 2;
@@ -6604,6 +6605,7 @@ ${CODE_FENCE}
       if (isEngineDormant() || !state.rememberReasoning) return;
       if (isInsideTurboUI3(event.target)) return;
       if (event.target instanceof Element && (isToolControlElement(event.target) || toolScope.isInside(event.target))) return;
+      stopBoundaryAudit();
       const root = restoringChatGptRoot;
       const target = event.target;
       const reasoningControl = target instanceof Element ? reasoningClickControl(target) : null;
@@ -7556,6 +7558,9 @@ ${CODE_FENCE}
       const applyNext = () => {
         if (index >= records.length) {
           reasoningRestoreRunning = false;
+          if (boundaryObserver && isChatGptHost()) {
+            boundaryChatGptControls = snapshotChatGptBoundaryControls();
+          }
           const failed = outcomes.filter((outcome) => outcome !== "applied");
           if (!failed.length) {
             lastRestoreSummary = "已还原";
@@ -7683,6 +7688,7 @@ ${CODE_FENCE}
       releaseReasoningRestore();
     }
     function clearReasoningRestoreTimer() {
+      stopBoundaryAudit();
       if (restoringChatGptRoot) closeChatGptMenu(restoringChatGptRoot);
       stopReasoningRestore();
       if (state.rememberReasoning && !isEngineDormant()) return;
@@ -7696,6 +7702,7 @@ ${CODE_FENCE}
       removeInteractionHandler();
     }
     function cancelRestoreForUserChoice(owner) {
+      stopBoundaryAudit();
       const trigger = owner === "tools" && applyingReasoning && isYuanbaoHost() ? yuanbaoTrigger() : null;
       stopReasoningRestore();
       if (trigger && yuanbaoPanelOpen(trigger)) {
@@ -7722,7 +7729,14 @@ ${CODE_FENCE}
     }
     function scheduleReasoningRestore() {
       stopBoundaryAudit();
+      const routeChanged = `${location.origin}${location.pathname}` !== conversationKey;
       clearReasoningRestoreTimer();
+      startScheduledReasoningRestore();
+      if (isChatGptHost() && routeChanged) armBoundaryAudit();
+    }
+    function startScheduledReasoningRestore() {
+      if (restoringChatGptRoot) closeChatGptMenu(restoringChatGptRoot);
+      stopReasoningRestore();
       syncConversationScope();
       reasoningRestoreDone = false;
       if (isEngineDormant()) return;
@@ -7757,9 +7771,19 @@ ${CODE_FENCE}
     }
     function noteConversationBoundary() {
       if (isEngineDormant() || !state.rememberReasoning) return;
+      if (isChatGptHost()) {
+        resetRestoreScope();
+        scheduleReasoningRestore();
+      }
+      armBoundaryAudit();
+    }
+    function armBoundaryAudit() {
+      if (isEngineDormant() || !state.rememberReasoning) return;
+      if (!readYuanbaoSelectionRecord() && !readReasoningRecords().length) return;
       stopBoundaryAudit();
       boundaryReruns = 0;
       boundaryTrigger = isYuanbaoHost() ? yuanbaoTrigger() : null;
+      boundaryChatGptControls = isChatGptHost() ? snapshotChatGptBoundaryControls() : [];
       boundaryObserver = new MutationObserver(scheduleBoundaryRerun);
       if (document.body) {
         boundaryObserver.observe(document.body, {
@@ -7784,6 +7808,13 @@ ${CODE_FENCE}
       scheduleBoundaryRerun();
     }
     function boundaryDrifted() {
+      if (isChatGptHost()) {
+        const controls = snapshotChatGptBoundaryControls();
+        return controls.length !== boundaryChatGptControls.length || controls.some((current, index) => {
+          const previous = boundaryChatGptControls[index];
+          return current.control !== previous.control || current.label !== previous.label || current.on !== previous.on;
+        });
+      }
       const record = readYuanbaoSelectionRecord();
       if (isYuanbaoHost() || record) {
         const trigger = yuanbaoTrigger();
@@ -7794,15 +7825,14 @@ ${CODE_FENCE}
         }
         return Boolean(record.mode) && !selectionMatches(yuanbaoModeValue(trigger), record.mode || "");
       }
-      const records = readReasoningRecords();
-      const saved = records[0];
-      if (!saved) return true;
-      const control = findRememberedControl(saved);
-      if (!control) return true;
-      if (saved.mode === "toggle") {
-        return controlOnState(control) !== (saved.on === true);
-      }
-      return !choiceLooksApplied(saved, control);
+      return readReasoningRecords().some((saved) => {
+        const control = findRememberedControl(saved);
+        if (!control) return true;
+        if (saved.mode === "toggle") {
+          return controlOnState(control) !== (saved.on === true);
+        }
+        return !choiceLooksApplied(saved, control);
+      });
     }
     function scheduleBoundaryRerun() {
       if (boundaryRerunTimer) return;
@@ -7819,10 +7849,19 @@ ${CODE_FENCE}
         if (!boundaryDrifted()) return;
         boundaryReruns += 1;
         resetRestoreScope();
-        reasoningRestoreDone = false;
         boundaryTrigger = isYuanbaoHost() ? yuanbaoTrigger() : null;
-        applyReasoningMemory();
+        startScheduledReasoningRestore();
       }, BOUNDARY_SETTLE_MS);
+    }
+    function snapshotChatGptBoundaryControls() {
+      return readReasoningRecords().map((saved) => {
+        const control = findRememberedControl(saved);
+        return {
+          control,
+          label: control ? controlLabel(control) : "",
+          on: control ? controlOnState(control) : null
+        };
+      });
     }
     function stopBoundaryAudit() {
       boundaryObserver?.disconnect();
@@ -7833,6 +7872,7 @@ ${CODE_FENCE}
       boundaryRerunTimer = 0;
       boundaryReruns = 0;
       boundaryTrigger = null;
+      boundaryChatGptControls = [];
     }
     function attachStatusNode(node) {
       reasoningStatusNode = node;
@@ -9590,8 +9630,8 @@ ${CODE_FENCE}
     if (event.repeat === true) return false;
     const control = findNewChatControl(page.document, page.location);
     if (control !== null) {
-      control.click();
       notifyNewChatAfterHostPress(page, hooks);
+      control.click();
       return true;
     }
     if (platform.newChatControlSelectors === void 0) {
@@ -9604,8 +9644,8 @@ ${CODE_FENCE}
       if (page.location.href !== pressedHref) return;
       const lateControl = findNewChatControl(page.document, page.location);
       if (lateControl !== null) {
-        lateControl.click();
         notifyNewChatAfterHostPress(page, hooks);
+        lateControl.click();
         return;
       }
       openNewChatRoute(page, platform);
@@ -9621,6 +9661,24 @@ ${CODE_FENCE}
     }, 0);
   }
   function bindNewChatShortcut(target, page, hooks = {}) {
+    let bound = true;
+    const { onNewChat, ...shortcutHooks } = hooks;
+    const clickListener = (event) => {
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      if (isAuthOrRedirectRoute(page.location)) return;
+      if (!findPlatformForLocation(page.location.hostname, page.location.pathname)) return;
+      const target2 = event.target;
+      if (!(target2 instanceof Element)) return;
+      const control = target2.closest("button, a, [role='button']");
+      if (!(control instanceof HTMLElement) || !isRendered(control)) return;
+      const selectors = platformControlSelectors(page.location);
+      if (!control.matches(CONTROL_SELECTOR) && !selectors.some((selector) => control.matches(selector)) && !hasNewChatLabel(control)) return;
+      notifyNewChatAfterHostPress(page, {
+        onNewChat: () => {
+          if (bound) onNewChat?.();
+        }
+      });
+    };
     let sawShortcutKeyDown = false;
     const listener = (event) => {
       const isShortcutKey = event.code === NEW_CHAT_SHORTCUT_CODE || event.key.toLowerCase() === "o";
@@ -9631,7 +9689,7 @@ ${CODE_FENCE}
           const keyDownWasSeen = sawShortcutKeyDown;
           sawShortcutKeyDown = false;
           if (keyDownWasSeen === false) {
-            handleNewChatShortcut(event, page, hooks);
+            handleNewChatShortcut(event, page, shortcutHooks);
             const isPrimaryShortcut = classifyNewChatShortcut(event) === "primary";
             if (isPrimaryShortcut === true) {
               hooks.rememberTakeoverIntent?.();
@@ -9641,11 +9699,14 @@ ${CODE_FENCE}
           return;
         }
       }
-      if (event.type === "keydown") handleNewChatShortcut(event, page, hooks);
+      if (event.type === "keydown") handleNewChatShortcut(event, page, shortcutHooks);
     };
+    page.document.addEventListener("click", clickListener, true);
     target.addEventListener("keydown", listener, { capture: true, passive: false });
     target.addEventListener("keyup", listener, { capture: true, passive: false });
     return () => {
+      bound = false;
+      page.document.removeEventListener("click", clickListener, true);
       target.removeEventListener("keydown", listener, { capture: true });
       target.removeEventListener("keyup", listener, { capture: true });
     };
@@ -15034,7 +15095,7 @@ ${GEMINI_NATIVE_RENDER_CSS}` : baseCss;
 
   // scripts/ai-chat-turbo-engine/src/lifecycle.ts
   function initializeEngine() {
-    const VERSION = "0.23.46";
+    const VERSION = "0.23.47";
     const detectedPlatform = detectPlatform();
     if (detectedPlatform === null) return;
     const currentPlatform = detectedPlatform;
