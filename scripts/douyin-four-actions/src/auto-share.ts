@@ -1,5 +1,6 @@
 import { findRecentContacts, resolveContactId, type RecentContact } from "./recent-share";
 import { findSharePanel, openSharePanel, PANEL_SELECTOR } from "./share-panel";
+import { ShareListCursor } from "./share-list";
 
 const PENDING_CLASS = "yoko-douyin-background-share";
 const OWNED_ATTRIBUTE = "data-yoko-background-share";
@@ -54,6 +55,9 @@ export function autoShare(
     const verifiedIds = new Map<string, string>();
     const requestedIds = new Set<string>();
     const initialStatuses = new Map<HTMLElement, string | null>();
+    const discovered = new Map<string, RecentContact>();
+    const ambiguous = new Set<string>();
+    const cursor = new ShareListCursor();
     let panel: HTMLElement | null = null;
     let finished = false;
     let processing = false;
@@ -68,25 +72,30 @@ export function autoShare(
     let contactsFound = false;
     let identitiesFound = false;
     let rechecking = false;
-    let reopenedAfter = 0;
+    let reopenIndex = -1;
+    let reopenAttempts = 0;
+    let reopenAt = 0;
+    let searchingList = false;
     let lastSignature = "";
     let waitLimit = 8000;
     const observer = new MutationObserver(processPanel);
-    let timer = window.setTimeout(() => {
+    let timer = window.setTimeout(finishWaiting, waitLimit);
+    const poll = window.setInterval(processPanel, POLL_INTERVAL_MS);
+
+    function initialFailure(): ShareResult {
       const message = !panel ? "自动分享失败：原生分享面板未打开。请先悬停原版分享按钮，确认已登录且能看到好友。"
-        : planned ? "自动分享失败：已匹配账号，但没有可用的发送按钮。请先使用原版分享按钮检查好友列表。"
-          : !contactsFound ? "自动分享失败：面板中没有可用好友。请先手动向目标好友分享一次，再重试。"
+        : !contactsFound ? "自动分享失败：面板中没有可用好友。请先手动向目标好友分享一次，再重试。"
             : !identitiesFound ? "自动分享失败：无法核对好友抖音号，账号资料可能不可用。请确认已登录并先手动分享给该好友。"
               : `自动分享失败：最近分享列表中未找到抖音号 ${missing.join("、")}。请核对账号并先手动向该好友分享一次。`;
-      finish({ status: "failed", message });
-    }, waitLimit);
-    const poll = window.setInterval(processPanel, POLL_INTERVAL_MS);
+      return { status: "failed", message };
+    }
 
     function contactSignature(contacts: readonly RecentContact[]): string {
       return contacts.map((contact) => `${contact.key}:${identify(contact) ?? ""}:${contact.sendButton ? 1 : 0}`).join("|");
     }
 
     function armDeadline(): void {
+      if (finished) return;
       waitLimit = LIST_PATIENCE_MS;
       window.clearTimeout(timer);
       timer = window.setTimeout(finishWaiting, LIST_PATIENCE_MS);
@@ -150,6 +159,7 @@ export function autoShare(
       return { status: "submitted", message: `已提交自动分享（${submitted}/${ids.length} 个账号），请在抖音消息中核对发送结果。` };
     }
     function finishWaiting(): void {
+      if (!planned) { finish(initialFailure()); return; }
       const waited = Math.round(waitLimit / 1000);
       finish(rechecking ? {
         status: "failed",
@@ -199,10 +209,16 @@ export function autoShare(
         return;
       }
       let currentPanel = findSharePanel();
-      if (!currentPanel && direct && next > reopenedAfter) {
+      if (!currentPanel && direct) {
+        if (reopenIndex !== next) {
+          reopenIndex = next;
+          reopenAttempts = 0;
+          reopenAt = 0;
+        }
         const trigger = currentShare();
-        if (trigger?.isConnected) {
-          reopenedAfter = next;
+        if (trigger?.isConnected && reopenAttempts < 3 && Date.now() >= reopenAt) {
+          reopenAttempts++;
+          reopenAt = Date.now() + 1000;
           openSharePanel(trigger);
           currentPanel = findSharePanel();
         }
@@ -232,11 +248,39 @@ export function autoShare(
         }
       }
       if (!planned) {
-        contactsFound = contacts.length > 0;
-        identitiesFound = contacts.some(identify);
-        const matches = ids.map((id) => exactContact(contacts, id));
+        contactsFound ||= contacts.length > 0;
+        identitiesFound ||= contacts.some(identify);
+        const visibleMatches = ids.map((id) => exactContact(contacts, id));
+        for (const [index, id] of ids.entries()) {
+          const match = visibleMatches[index];
+          const previous = discovered.get(id);
+          const associatedId = match?.secUid ? verifiedIds.get(match.secUid) : undefined;
+          if (associatedId && associatedId !== id) {
+            ambiguous.add(associatedId);
+            discovered.delete(associatedId);
+            ambiguous.add(id);
+            discovered.delete(id);
+          }
+          if ((!match && contacts.some((contact) => identify(contact) === id))
+            || (match && previous && match.secUid !== previous.secUid)) {
+            ambiguous.add(id);
+            discovered.delete(id);
+          }
+          if (match?.sendButton && !ambiguous.has(id)) {
+            discovered.set(id, match);
+            if (match.secUid) verifiedIds.set(match.secUid, id);
+          }
+        }
+        const matches = visibleMatches.every(Boolean) && !ambiguous.size ? visibleMatches
+          : ids.map((id) => discovered.get(id));
         missing = ids.filter((_, index) => !matches[index]);
-        if (missing.length) return;
+        if (missing.length) {
+          if (cursor.advance(panel, -1) && !searchingList) {
+            searchingList = true;
+            armDeadline();
+          }
+          return;
+        }
         planned = matches as RecentContact[];
         direct = planned.every((contact) => contact.sendButton !== null);
         if (!direct && planned.some((contact) => contact.sendButton)) {
@@ -267,6 +311,7 @@ export function autoShare(
       }
       const target = direct ? exactContact(contacts, ids[next]) : undefined;
       rechecking = direct && !target;
+      if (rechecking) { cursor.advance(panel, next); return; }
       const send = direct ? target?.sendButton : panel.querySelector<HTMLElement>('[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]');
       if (!send || !send.isConnected || !panel.contains(send) || send.matches(":disabled,[aria-disabled='true']")) return;
       snapshot();

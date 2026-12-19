@@ -15,6 +15,7 @@ type ActionName = keyof typeof LABELS;
 type ActionElements = Partial<Record<ActionName, HTMLElement>> & { like: HTMLElement };
 
 const actionNames = Object.keys(LABELS) as ActionName[];
+const countedActions = ["like", "favorite", "share"] as const;
 const completedVideos = new WeakSet<Element>();
 let sharing: AbortController | null = null;
 const ACTIVE_VIDEO_SELECTOR = '[data-e2e="feed-active-video"], [data-e2e="sliderVideo"]';
@@ -218,7 +219,7 @@ function nearestVideoRoot(element: HTMLElement): Element {
 }
 
 function updateCount(button: HTMLButtonElement, actions: ActionElements): void {
-  const counts = actionNames.map((action) => {
+  const counts = countedActions.map((action) => {
     const element = actions[action];
     return element ? countFor(element, action, button.parentElement) : null;
   });
@@ -226,7 +227,7 @@ function updateCount(button: HTMLButtonElement, actions: ActionElements): void {
   const formatted = counts.every((count) => count !== null) ? formatCount(Math.min(...counts)) : "—";
   if (countElement && countElement.textContent !== formatted) {
     countElement.textContent = formatted;
-    countElement.title = formatted === "—" ? "抖音未显示完整的四项计数" : `四项最小计数：${formatted}`;
+    countElement.title = formatted === "—" ? "抖音未显示完整的点赞、收藏、分享计数" : `点赞、收藏、分享的最小计数：${formatted}`;
   }
 }
 
