@@ -3,6 +3,9 @@ import { findSharePanel, openSharePanel, PANEL_SELECTOR } from "./share-panel";
 
 const PENDING_CLASS = "yoko-douyin-background-share";
 const OWNED_ATTRIBUTE = "data-yoko-background-share";
+const POLL_INTERVAL_MS = 250;
+const SEND_ACK_TIMEOUT_MS = 600;
+const LIST_PATIENCE_MS = 45_000;
 
 export interface ShareResult {
   readonly status: "sent" | "submitted" | "failed" | "cancelled" | "skipped";
@@ -64,6 +67,8 @@ export function autoShare(
     let contactsFound = false;
     let identitiesFound = false;
     let rechecking = false;
+    let lastSignature = "";
+    let waitLimit = 8000;
     const observer = new MutationObserver(processPanel);
     let timer = window.setTimeout(() => {
       const message = !panel ? "自动分享失败：原生分享面板未打开。请先悬停原版分享按钮，确认已登录且能看到好友。"
@@ -72,8 +77,18 @@ export function autoShare(
             : !identitiesFound ? "自动分享失败：无法核对好友抖音号，账号资料可能不可用。请确认已登录并先手动分享给该好友。"
               : `自动分享失败：最近分享列表中未找到抖音号 ${missing.join("、")}。请核对账号并先手动向该好友分享一次。`;
       finish({ status: "failed", message });
-    }, 8000);
-    const poll = window.setInterval(processPanel, 250);
+    }, waitLimit);
+    const poll = window.setInterval(processPanel, POLL_INTERVAL_MS);
+
+    function contactSignature(contacts: readonly RecentContact[]): string {
+      return contacts.map((contact) => `${contact.key}:${identify(contact) ?? ""}:${contact.sendButton ? 1 : 0}`).join("|");
+    }
+
+    function armDeadline(): void {
+      waitLimit = LIST_PATIENCE_MS;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(finishWaiting, LIST_PATIENCE_MS);
+    }
 
     function identify(contact: RecentContact): string | null {
       return contact.douyinId ?? (contact.secUid ? verifiedIds.get(contact.secUid) ?? null : null);
@@ -133,9 +148,10 @@ export function autoShare(
       return { status: "submitted", message: `已提交自动分享（${submitted}/${ids.length} 个账号），请在抖音消息中核对发送结果。` };
     }
     function finishWaiting(): void {
+      const waited = Math.round(waitLimit / 1000);
       finish(rechecking ? {
         status: "failed",
-        message: `等待分享面板刷新超时：无法核对抖音号 ${ids[next]}，已停止发送（已提交 ${submitted}/${ids.length} 个账号）。`,
+        message: `等待分享面板刷新超时：${waited} 秒内没有变化，无法核对抖音号 ${ids[next]}，已停止发送（已提交 ${submitted}/${ids.length} 个账号）。`,
       } : submittedResult());
     }
     function cancel(): void {
@@ -172,8 +188,7 @@ export function autoShare(
         if (!feedback) return;
         confirmed += direct ? 1 : ids.length;
         waiting = false;
-        window.clearTimeout(timer);
-        timer = window.setTimeout(finishWaiting, 8000);
+        armDeadline();
       }
       if (planned && next === (direct ? ids.length : 1)) {
         finish(confirmed === ids.length
@@ -186,6 +201,11 @@ export function autoShare(
       panel = currentPanel;
       panel.setAttribute(OWNED_ATTRIBUTE, "");
       let contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
+      const signature = contactSignature(contacts);
+      if (signature !== lastSignature) {
+        lastSignature = signature;
+        if (planned && rechecking) armDeadline();
+      }
       if (!planned || direct) {
         rechecking = direct;
         const pending = lookupUnknown(contacts);
@@ -247,9 +267,9 @@ export function autoShare(
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         waiting = false;
-        timer = window.setTimeout(finishWaiting, 8000);
+        armDeadline();
         processPanel();
-      }, 3000);
+      }, SEND_ACK_TIMEOUT_MS);
       send.click();
       const feedback = acknowledgement();
       if (feedback) await advance();
