@@ -5,6 +5,10 @@ export interface ShareAccount {
   readonly nickname: string;
 }
 
+export type ShareLookup =
+  | { readonly account: ShareAccount; readonly status: "resolved" }
+  | { readonly status: "blocked" | "empty" | "ambiguous" | "unavailable" };
+
 export function findShareSearch(panel: HTMLElement): HTMLInputElement | undefined {
   return [...panel.querySelectorAll<HTMLInputElement>("input")].find((input) =>
     !input.disabled && !input.readOnly && input.type !== "hidden"
@@ -24,8 +28,8 @@ function validAccount(value: unknown): value is string {
  * uses. The native friend panel only searches nicknames, so a configured
  * Douyin ID must first be mapped to the friend's nickname and sec_uid.
  */
-export async function resolveShareAccount(douyinId: string, signal: AbortSignal): Promise<ShareAccount | null> {
-  if (signal.aborted) return null;
+export async function lookupShareAccount(douyinId: string, signal: AbortSignal): Promise<ShareLookup> {
+  if (signal.aborted) return { status: "unavailable" };
   const url = new URL("/aweme/v1/web/discover/search/", location.origin);
   url.search = new URLSearchParams({
     device_platform: "webapp",
@@ -47,10 +51,15 @@ export async function resolveShareAccount(douyinId: string, signal: AbortSignal)
   signal.addEventListener("abort", abort, { once: true });
   try {
     const response = await Promise.race([fetch(url, { credentials: "same-origin", signal: request.signal }), interrupted]);
-    if (!response?.ok) return null;
-    const data = await Promise.race([response.json(), interrupted]) as { status_code?: number; user_list?: Array<{ user_info?: Record<string, unknown> }> } | null;
-    if (!data) return null;
-    if (data.status_code !== undefined && data.status_code !== 0) return null;
+    if (!response?.ok) return { status: "unavailable" };
+    const data = await Promise.race([response.json(), interrupted]) as {
+      status_code?: number;
+      status_msg?: string;
+      user_list?: Array<{ user_info?: Record<string, unknown> }>;
+    } | null;
+    if (!data) return { status: "unavailable" };
+    if (data.status_msg === "blocked") return { status: "blocked" };
+    if (data.status_code !== undefined && data.status_code !== 0) return { status: "unavailable" };
     const matches = (data.user_list ?? []).flatMap((item) => {
       const user = item.user_info;
       if (!user) return [];
@@ -68,14 +77,21 @@ export async function resolveShareAccount(douyinId: string, signal: AbortSignal)
     });
     const identities = new Set(matches.map((match) => match.secUid));
     const userIds = new Set(matches.flatMap((match) => match.userId ? [match.userId] : []));
-    if (identities.size !== 1 || userIds.size > 1) return null;
-    return matches.find((match) => match.userId) ?? matches[0] ?? null;
+    if (identities.size > 1 || userIds.size > 1) return { status: "ambiguous" };
+    const account = matches.find((match) => match.userId) ?? matches[0];
+    if (!account) return { status: "empty" };
+    return { account, status: "resolved" };
   } catch {
-    return null;
+    return { status: "unavailable" };
   } finally {
     window.clearTimeout(timeout);
     signal.removeEventListener("abort", abort);
   }
+}
+
+export async function resolveShareAccount(douyinId: string, signal: AbortSignal): Promise<ShareAccount | null> {
+  const lookup = await lookupShareAccount(douyinId, signal);
+  return lookup.status === "resolved" ? lookup.account : null;
 }
 
 export class ShareContactSearch {

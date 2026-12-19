@@ -1,7 +1,7 @@
 import { findRecentContacts, hasSharedLabel, type RecentContact } from "./recent-share";
 import { findSharePanel, openSharePanel, PANEL_SELECTOR } from "./share-panel";
 import { ShareListCursor } from "./share-list";
-import { findShareSearch, resolveShareAccount, ShareContactSearch, type ShareAccount } from "./share-search";
+import { findShareSearch, lookupShareAccount, ShareContactSearch, type ShareAccount, type ShareLookup } from "./share-search";
 
 const PENDING_CLASS = "yoko-douyin-background-share";
 const OWNED_ATTRIBUTE = "data-yoko-background-share";
@@ -10,6 +10,12 @@ const SEND_SETTLE_MS = 220;
 const TARGET_TIMEOUT_MS = 10_000;
 const LIST_PATIENCE_MS = 15_000;
 const NICKNAME_PATIENCE_MS = 1800;
+const LOOKUP_REASONS: Record<Exclude<ShareLookup["status"], "resolved">, string> = {
+  ambiguous: "搜索结果身份不唯一",
+  blocked: "账号搜索被抖音拦截，请完成页面验证后重试",
+  empty: "账号搜索没有返回该抖音号",
+  unavailable: "账号搜索请求失败",
+};
 
 export interface ShareResult {
   readonly status: "sent" | "submitted" | "failed" | "cancelled" | "skipped";
@@ -93,6 +99,7 @@ export function autoShare(
     const lookup = new AbortController();
     const resolvedAccounts = new Map<string, ShareAccount>();
     const accountRequests = new Map<string, Promise<ShareAccount | null>>();
+    const lookupReasons = new Map<string, string>();
     const verifiedIds = new Map<string, string>();
     const verifiedUserIds = new Map<string, string>();
     const confirmedIds = new Set<string>();
@@ -123,9 +130,14 @@ export function autoShare(
     function accountFor(id: string): Promise<ShareAccount | null> {
       const existing = accountRequests.get(id);
       if (existing) return existing;
-      const request = resolveShareAccount(id, lookup.signal).then((account) => {
-        if (account) resolvedAccounts.set(id, account);
-        return account;
+      const request = lookupShareAccount(id, lookup.signal).then((result) => {
+        if (result.status === "resolved") {
+          resolvedAccounts.set(id, result.account);
+          lookupReasons.delete(id);
+          return result.account;
+        }
+        lookupReasons.set(id, LOOKUP_REASONS[result.status]);
+        return null;
       });
       accountRequests.set(id, request);
       return request;
@@ -209,7 +221,7 @@ export function autoShare(
         if (waiting || finished) return;
         const id = ids[next];
         recordFailure(id, resolvedAccounts.has(id) ? "分享面板中未找到唯一好友"
-          : "无法解析该抖音号，且面板中无唯一身份匹配");
+          : `无法解析该抖音号（${lookupReasons.get(id) ?? "尚未返回搜索结果"}），且面板中无唯一身份匹配`);
         next++;
         targetStage = "";
         void Promise.resolve().then(processPanel);
