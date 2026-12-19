@@ -2,7 +2,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { formatCount, parseCount } from "../scripts/douyin-four-actions/src/count";
-import { findActions, installFor } from "../scripts/douyin-four-actions/src/index";
+import { findActions, installFor, isSameVideo } from "../scripts/douyin-four-actions/src/index";
 import { findRecentContacts } from "../scripts/douyin-four-actions/src/recent-share";
 
 describe("Douyin action count parsing", () => {
@@ -64,6 +64,31 @@ describe("recent share friends", () => {
 });
 
 describe("Douyin action bar integration", () => {
+  it("keeps the share transaction on the same active video when its like control rerenders", () => {
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video"><div class="bar">
+        <div class="like-wrapper"><div data-e2e="video-player-digg">9</div></div>
+      </div></div>
+    `;
+    const originalLike = document.querySelector<HTMLElement>('[data-e2e="video-player-digg"]')!;
+    const originalVideo = originalLike.closest('[data-e2e="feed-active-video"]');
+    const replacement = document.createElement("div");
+    replacement.dataset["e2e"] = "video-player-digg";
+    originalLike.replaceWith(replacement);
+    expect(originalLike.isConnected).toBe(false);
+    expect(isSameVideo(replacement, originalVideo)).toBe(true);
+  });
+
+  it("cancels the share transaction when the active video container changes", () => {
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video"><div data-e2e="video-player-digg"></div></div>
+      <div data-e2e="feed-active-video"><div data-e2e="video-player-digg"></div></div>
+    `;
+    const [originalLike, nextLike] = document.querySelectorAll<HTMLElement>('[data-e2e="video-player-digg"]');
+    expect(isSameVideo(nextLike, originalLike.closest('[data-e2e="feed-active-video"]'))).toBe(false);
+    expect(isSameVideo(undefined, originalLike.closest('[data-e2e="feed-active-video"]'))).toBe(false);
+  });
+
   it("detects the desktop action controls even without a recommend control", () => {
     document.body.innerHTML = `
       <div class="D0ZulesG">

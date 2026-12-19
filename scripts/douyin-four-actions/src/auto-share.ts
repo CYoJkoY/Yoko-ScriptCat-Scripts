@@ -149,7 +149,6 @@ export function autoShare(
         return;
       }
       const currentPanel = findSharePanel();
-      if (panel && currentPanel !== panel) { cancel(); return; }
       if (!currentPanel) return;
       panel = currentPanel;
       panel.setAttribute(OWNED_ATTRIBUTE, "");
@@ -189,16 +188,25 @@ export function autoShare(
         }
       }
       if (finished || signal.aborted || !isCurrentVideo()) { cancel(); return; }
-      if (!direct) {
-        const currentContacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
-        if (!planned.every((target) => currentContacts.some((contact) =>
-          contact.key === target.key && contact.element === target.element,
-        ))) { cancel(); return; }
+      const currentContacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
+      if (!direct && !planned.every((target) => currentContacts.some((contact) =>
+        contact.key === target.key && contact.douyinId === target.douyinId
+          && (contact.douyinId !== null || contact.secUid === target.secUid),
+      ))) {
+        finish({ status: "failed", message: "分享面板刷新后无法再次核对已选好友身份，已停止发送。" });
+        return;
       }
-      const target = direct ? planned[next] : null;
-      if (target && !findRecentContacts(panel, Number.MAX_SAFE_INTEGER).some((contact) =>
-        contact.key === target.key && contact.sendButton === target.sendButton,
-      )) { cancel(); return; }
+      let target: RecentContact | null = null;
+      if (direct) {
+        const candidate = currentContacts.find((contact) => contact.key === planned?.[next]?.key);
+        const verified = candidate && (candidate.douyinId === ids[next]
+          || (!candidate.douyinId && candidate.secUid === planned[next]?.secUid));
+        if (!candidate || !verified) {
+          finish({ status: "failed", message: "分享面板刷新后无法核对目标好友，已停止发送。" });
+          return;
+        }
+        target = candidate;
+      }
       const send = target?.sendButton ?? panel.querySelector<HTMLElement>('[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]');
       if (!send || !send.isConnected || send.matches(":disabled,[aria-disabled='true']")) return;
       snapshot();

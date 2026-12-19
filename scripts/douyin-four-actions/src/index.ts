@@ -17,6 +17,13 @@ type ActionElements = Partial<Record<ActionName, HTMLElement>> & { like: HTMLEle
 const actionNames = Object.keys(LABELS) as ActionName[];
 const completedVideos = new WeakSet<Element>();
 let sharing: AbortController | null = null;
+const ACTIVE_VIDEO_SELECTOR = '[data-e2e="feed-active-video"], [data-e2e="sliderVideo"]';
+
+export function isSameVideo(currentLike: HTMLElement | undefined, originalVideo: Element | null): boolean {
+  if (!currentLike) return false;
+  if (!originalVideo) return false;
+  return currentLike.closest(ACTIVE_VIDEO_SELECTOR) === originalVideo;
+}
 
 function normalize(value: string): string {
   return value.replace(/[\s·:：]/g, "").toLowerCase();
@@ -230,6 +237,7 @@ function installFor(actions: ActionElements): void {
   button.addEventListener("click", async () => {
     if (sharing) return;
     const currentActions = findActions(document) ?? actions;
+    const originalVideo = currentActions.like.closest(ACTIVE_VIDEO_SELECTOR);
     let recommendTriggered = false;
     for (const action of actionNames) {
       const element = currentActions[action];
@@ -252,7 +260,7 @@ function installFor(actions: ActionElements): void {
     try {
       result = currentActions.share
         ? await autoShare(currentActions.share, readShareIds(), controller.signal,
-          () => currentActions.like.isConnected && findActions(document)?.like === currentActions.like)
+          () => isSameVideo(findActions(document)?.like, originalVideo))
         : { status: "failed", message: "未找到当前视频的分享按钮，请稍后重试。" };
     } catch {
       result = { status: "failed", message: "自动分享失败，请稍后重试。" };

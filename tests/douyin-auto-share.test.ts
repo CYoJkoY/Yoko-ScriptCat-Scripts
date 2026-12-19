@@ -427,7 +427,7 @@ describe("current native share layout", () => {
     panel.querySelector<HTMLElement>("[data-douyin-id]")!.dataset["douyinId"] = "someone_else";
     send.disabled = false;
     await vi.advanceTimersByTimeAsync(0);
-    expect((await pending).status).toBe("cancelled");
+    expect((await pending).status).toBe("failed");
     expect(sendClick).not.toHaveBeenCalled();
   });
 
