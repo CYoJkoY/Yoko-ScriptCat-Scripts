@@ -150,6 +150,11 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   let boundaryRerunTimer = 0;
   let boundaryReruns = 0;
   let boundaryTrigger: HTMLElement | null = null;
+  let boundaryChatGptControls: {
+    control: HTMLElement | null;
+    label: string;
+    on: boolean | null;
+  }[] = [];
   const YUANBAO_APPLIED_WINDOW_MS = 15000;
   const REASONING_RESTORE_TIMEOUT_MS = 10000;
   const BOUNDARY_RERUN_LIMIT = 2;
@@ -1514,6 +1519,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     if (isInsideTurboUI(event.target)) return;
     if (event.target instanceof Element &&
       (isToolControlElement(event.target) || toolScope.isInside(event.target))) return;
+    stopBoundaryAudit();
     const root = restoringChatGptRoot;
     const target = event.target;
     const reasoningControl = target instanceof Element
@@ -2724,6 +2730,9 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     const applyNext = (): void => {
       if (index >= records.length) {
         reasoningRestoreRunning = false;
+        if (boundaryObserver && isChatGptHost()) {
+          boundaryChatGptControls = snapshotChatGptBoundaryControls();
+        }
         const failed = outcomes.filter((outcome) => outcome !== "applied");
         if (!failed.length) {
           lastRestoreSummary = "已还原";
@@ -2856,6 +2865,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   }
 
   function clearReasoningRestoreTimer(): void {
+    stopBoundaryAudit();
     if (restoringChatGptRoot) closeChatGptMenu(restoringChatGptRoot);
     stopReasoningRestore();
     if (state.rememberReasoning && !isEngineDormant()) return;
@@ -2871,6 +2881,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
   }
 
   function cancelRestoreForUserChoice(owner: RestoreOwner): void {
+    stopBoundaryAudit();
     const trigger = owner === "tools" && applyingReasoning && isYuanbaoHost()
       ? yuanbaoTrigger()
       : null;
@@ -2901,7 +2912,15 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
 
   function scheduleReasoningRestore(): void {
     stopBoundaryAudit();
+    const routeChanged = `${location.origin}${location.pathname}` !== conversationKey;
     clearReasoningRestoreTimer();
+    startScheduledReasoningRestore();
+    if (isChatGptHost() && routeChanged) armBoundaryAudit();
+  }
+
+  function startScheduledReasoningRestore(): void {
+    if (restoringChatGptRoot) closeChatGptMenu(restoringChatGptRoot);
+    stopReasoningRestore();
     syncConversationScope();
     reasoningRestoreDone = false;
     if (isEngineDormant()) return;
@@ -2956,9 +2975,20 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
    */
   function noteConversationBoundary(): void {
     if (isEngineDormant() || !state.rememberReasoning) return;
+    if (isChatGptHost()) {
+      resetRestoreScope();
+      scheduleReasoningRestore();
+    }
+    armBoundaryAudit();
+  }
+
+  function armBoundaryAudit(): void {
+    if (isEngineDormant() || !state.rememberReasoning) return;
+    if (!readYuanbaoSelectionRecord() && !readReasoningRecords().length) return;
     stopBoundaryAudit();
     boundaryReruns = 0;
     boundaryTrigger = isYuanbaoHost() ? yuanbaoTrigger() : null;
+    boundaryChatGptControls = isChatGptHost() ? snapshotChatGptBoundaryControls() : [];
     // The observer only books a check. Reading the page here would query the
     // whole document and force layout for every mutation batch the site emits,
     // inside its own update; the debounced check does all reads once the page
@@ -2995,6 +3025,13 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
    * cover the rest. Other hosts expose the control directly.
    */
   function boundaryDrifted(): boolean {
+    if (isChatGptHost()) {
+      const controls = snapshotChatGptBoundaryControls();
+      return controls.length !== boundaryChatGptControls.length || controls.some((current, index) => {
+        const previous = boundaryChatGptControls[index];
+        return current.control !== previous.control || current.label !== previous.label || current.on !== previous.on;
+      });
+    }
     const record = readYuanbaoSelectionRecord();
     if (isYuanbaoHost() || record) {
       const trigger = yuanbaoTrigger();
@@ -3008,15 +3045,14 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
         !selectionMatches(yuanbaoModeValue(trigger), record.mode || "")
       );
     }
-    const records = readReasoningRecords();
-    const saved = records[0];
-    if (!saved) return true;
-    const control = findRememberedControl(saved);
-    if (!control) return true;
-    if (saved.mode === "toggle") {
-      return controlOnState(control) !== (saved.on === true);
-    }
-    return !choiceLooksApplied(saved, control);
+    return readReasoningRecords().some((saved) => {
+      const control = findRememberedControl(saved);
+      if (!control) return true;
+      if (saved.mode === "toggle") {
+        return controlOnState(control) !== (saved.on === true);
+      }
+      return !choiceLooksApplied(saved, control);
+    });
   }
 
   function scheduleBoundaryRerun(): void {
@@ -3041,10 +3077,20 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
       if (!boundaryDrifted()) return;
       boundaryReruns += 1;
       resetRestoreScope();
-      reasoningRestoreDone = false;
       boundaryTrigger = isYuanbaoHost() ? yuanbaoTrigger() : null;
-      applyReasoningMemory();
+      startScheduledReasoningRestore();
     }, BOUNDARY_SETTLE_MS);
+  }
+
+  function snapshotChatGptBoundaryControls(): typeof boundaryChatGptControls {
+    return readReasoningRecords().map((saved) => {
+      const control = findRememberedControl(saved);
+      return {
+        control,
+        label: control ? controlLabel(control) : "",
+        on: control ? controlOnState(control) : null,
+      };
+    });
   }
 
   function stopBoundaryAudit(): void {
@@ -3056,6 +3102,7 @@ export function createReasoningUtils(deps: ReasoningDeps): ReasoningUtils {
     boundaryRerunTimer = 0;
     boundaryReruns = 0;
     boundaryTrigger = null;
+    boundaryChatGptControls = [];
   }
   function attachStatusNode(node: HTMLElement | null): void {
     reasoningStatusNode = node;

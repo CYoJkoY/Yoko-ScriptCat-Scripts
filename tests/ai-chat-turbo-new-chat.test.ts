@@ -579,6 +579,55 @@ describe("reported hosts", () => {
 });
 
 describe("bindNewChatShortcut", () => {
+  it("reports a native new-chat click after the host handler returns", async () => {
+    const control = addControl({ id: "sidebar-new-chat-button" });
+    const icon = document.createElement("span");
+    control.append(icon);
+    const page = createPage("https://chatgpt.com/");
+    const onNewChat = vi.fn();
+    const unbind = bindNewChatShortcut(window, page, { onNewChat });
+    control.addEventListener("click", () => expect(onNewChat).not.toHaveBeenCalled(), { once: true });
+    try {
+      icon.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(onNewChat).toHaveBeenCalledTimes(1);
+      unbind();
+      icon.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(onNewChat).toHaveBeenCalledTimes(1);
+    } finally {
+      unbind();
+    }
+  });
+
+  it("reports a shortcut-driven native click only once", async () => {
+    addControl({ id: "sidebar-new-chat-button" });
+    const onNewChat = vi.fn();
+    const unbind = bindNewChatShortcut(window, createPage("https://chatgpt.com/"), { onNewChat });
+    try {
+      window.dispatchEvent(shortcutEvent());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(onNewChat).toHaveBeenCalledTimes(1);
+    } finally {
+      unbind();
+    }
+  });
+
+  it("leaves modified native clicks and unrelated controls alone", async () => {
+    const control = addControl({ id: "sidebar-new-chat-button" });
+    const unrelated = addControl({}, "Search chats");
+    const onNewChat = vi.fn();
+    const unbind = bindNewChatShortcut(window, createPage("https://chatgpt.com/"), { onNewChat });
+    try {
+      control.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      unrelated.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(onNewChat).not.toHaveBeenCalled();
+    } finally {
+      unbind();
+    }
+  });
+
   it("reports an in-page conversation boundary after the control is pressed", async () => {
     addControl({ "aria-label": "新建对话" });
     const page = createPage(

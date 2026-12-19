@@ -289,8 +289,8 @@ export function handleNewChatShortcut(
 
   const control = findNewChatControl(page.document, page.location);
   if (control !== null) {
-    control.click();
     notifyNewChatAfterHostPress(page, hooks);
+    control.click();
     return true;
   }
 
@@ -313,8 +313,8 @@ export function handleNewChatShortcut(
     if (page.location.href !== pressedHref) return;
     const lateControl = findNewChatControl(page.document, page.location);
     if (lateControl !== null) {
-      lateControl.click();
       notifyNewChatAfterHostPress(page, hooks);
+      lateControl.click();
       return;
     }
     openNewChatRoute(page, platform);
@@ -397,6 +397,24 @@ export function bindNewChatShortcut(
   page: NewChatPage,
   hooks: NewChatShortcutHooks = {},
 ): () => void {
+  let bound = true;
+  const { onNewChat, ...shortcutHooks } = hooks;
+  const clickListener = (event: MouseEvent): void => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (isAuthOrRedirectRoute(page.location)) return;
+    if (!findPlatformForLocation(page.location.hostname, page.location.pathname)) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const control = target.closest("button, a, [role='button']");
+    if (!(control instanceof HTMLElement) || !isRendered(control)) return;
+    const selectors = platformControlSelectors(page.location);
+    if (!control.matches(CONTROL_SELECTOR) && !selectors.some((selector) => control.matches(selector)) && !hasNewChatLabel(control)) return;
+    notifyNewChatAfterHostPress(page, {
+      onNewChat: () => {
+        if (bound) onNewChat?.();
+      },
+    });
+  };
   let sawShortcutKeyDown = false;
   const listener = (event: KeyboardEvent): void => {
     const isShortcutKey =
@@ -408,7 +426,7 @@ export function bindNewChatShortcut(
         const keyDownWasSeen = sawShortcutKeyDown;
         sawShortcutKeyDown = false;
         if (keyDownWasSeen === false) {
-          handleNewChatShortcut(event, page, hooks);
+          handleNewChatShortcut(event, page, shortcutHooks);
           // Only the reserved primary can be swallowed by the browser, so the
           // takeover intent is not worth arming for the alternative. A
           // navigating site starts the route during the keyup, which kills its
@@ -422,11 +440,14 @@ export function bindNewChatShortcut(
         return;
       }
     }
-    if (event.type === "keydown") handleNewChatShortcut(event, page, hooks);
+    if (event.type === "keydown") handleNewChatShortcut(event, page, shortcutHooks);
   };
+  page.document.addEventListener("click", clickListener, true);
   target.addEventListener("keydown", listener, { capture: true, passive: false });
   target.addEventListener("keyup", listener, { capture: true, passive: false });
   return () => {
+    bound = false;
+    page.document.removeEventListener("click", clickListener, true);
     target.removeEventListener("keydown", listener, { capture: true });
     target.removeEventListener("keyup", listener, { capture: true });
   };
