@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.5.7
+// @version      1.5.8
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示点赞、收藏、分享计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
@@ -44,6 +44,49 @@
     return String(value);
   }
 
+  // scripts/douyin-four-actions/src/share-search.ts
+  function findShareSearch(panel) {
+    return [...panel.querySelectorAll("input")].find(
+      (input) => !input.disabled && !input.readOnly && input.type !== "hidden" && !input.closest('[hidden],[aria-hidden="true"]') && getComputedStyle(input).display !== "none" && (input.type === "search" || input.getAttribute("role") === "searchbox" || /搜索|search/i.test(`${input.placeholder} ${input.getAttribute("aria-label") ?? ""}`))
+    );
+  }
+  var ShareContactSearch = class {
+    constructor() {
+      __publicField(this, "input", null);
+      __publicField(this, "query", "");
+      __publicField(this, "readyAt", 0);
+      __publicField(this, "previousNodes", []);
+      __publicField(this, "previousContent", "");
+    }
+    content(panel) {
+      return [panel.textContent, ...[...panel.querySelectorAll("img,a,[data-douyin-id]")].map(
+        (element) => `${element.getAttribute("src")}:${element.getAttribute("href")}:${element.getAttribute("data-douyin-id")}`
+      )].join("|");
+    }
+    prepare(panel, id) {
+      const input = findShareSearch(panel);
+      if (!input) return "unavailable";
+      if (input !== this.input || id !== this.query || input.value !== id) {
+        this.input = input;
+        this.query = id;
+        this.readyAt = Date.now() + 350;
+        this.previousNodes = [...panel.querySelectorAll("img,[role='option'],[data-douyin-id]")];
+        this.previousContent = this.content(panel);
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        if (!setter) return "unavailable";
+        setter.call(input, id);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        return "changed";
+      }
+      return Date.now() < this.readyAt ? "waiting" : "ready";
+    }
+    hasFreshResults(panel) {
+      const nodes = [...panel.querySelectorAll("img,[role='option'],[data-douyin-id]")];
+      return this.previousContent !== this.content(panel) || nodes.length !== this.previousNodes.length || nodes.some((node, index) => node !== this.previousNodes[index]);
+    }
+  };
+
   // scripts/douyin-four-actions/src/share-panel.ts
   var PANEL_SELECTOR = '[data-e2e="video-share-container"]';
   function available(element) {
@@ -53,11 +96,17 @@
     for (const title of document.querySelectorAll("div,span,p,h2,h3")) {
       if (title.children.length || title.textContent?.trim() !== "分享给朋友" || !available(title)) continue;
       let ancestor = title.parentElement;
+      let fallback = null;
       for (let depth = 0; ancestor && ancestor !== document.body && depth < 10; depth++, ancestor = ancestor.parentElement) {
         if (!available(ancestor)) break;
         const bounds = ancestor.getBoundingClientRect();
-        if (bounds.width > 250 && bounds.height > 100) return ancestor;
+        if (bounds.width > 600) break;
+        if (bounds.width > 250 && bounds.height > 100) {
+          fallback ?? (fallback = ancestor);
+          if (findShareSearch(ancestor)) return ancestor;
+        }
       }
+      if (fallback) return fallback;
     }
     return [...document.querySelectorAll(PANEL_SELECTOR)].find(
       (element) => available(element) && (element.children.length > 0 || Boolean(element.textContent?.trim()))
@@ -125,20 +174,30 @@
       const properties = element;
       const propsKey = Object.getOwnPropertyNames(element).find((key) => key.startsWith("__reactProps$"));
       const direct = propsKey ? identityFromProps(properties[propsKey]) : null;
-      if (direct) return { douyinId: contactDouyinId(row) ?? direct.douyinId, secUid: direct.secUid };
+      if (direct) return checkedIdentity(row, direct, secUid);
       const fiberKey = Object.getOwnPropertyNames(element).find((key) => key.startsWith("__reactFiber$"));
       let fiber = fiberKey ? properties[fiberKey] : null;
       for (let depth = 0; fiber && depth < 12; depth++, fiber = fiber["return"]) {
         if (fiber["stateNode"] instanceof Element && !row.contains(fiber["stateNode"])) break;
         const identity = identityFromProps(fiber["memoizedProps"]);
-        if (identity) return { douyinId: contactDouyinId(row) ?? identity.douyinId, secUid: identity.secUid };
+        if (identity) return checkedIdentity(row, identity, secUid);
       }
     }
     return { douyinId: contactDouyinId(row), secUid };
   }
+  function checkedIdentity(row, identity, profileSecUid) {
+    const explicit = contactDouyinId(row);
+    if (explicit && identity.douyinId && explicit !== identity.douyinId || profileSecUid && identity.secUid && profileSecUid !== identity.secUid) {
+      return { douyinId: null, secUid: null };
+    }
+    return { douyinId: explicit ?? identity.douyinId, secUid: identity.secUid };
+  }
+  function hasSharedLabel(element) {
+    return /^(已分享|已发送|捎句话)$/.test(element?.textContent?.trim() ?? "");
+  }
   function rowSend(row) {
     return [...row.querySelectorAll('button,[role="button"],div,span')].find(
-      (element) => /^(分享|发送)$/.test(element.textContent?.trim() ?? "") && (element.matches('button,[role="button"]') || !element.children.length)
+      (element) => /^(分享|发送|已分享|已发送|捎句话)$/.test(element.textContent?.trim() ?? "") && (element.matches('button,[role="button"]') || !element.children.length)
     ) ?? null;
   }
   function findRecentContacts(root, limit = 6) {
@@ -264,11 +323,16 @@
     return new Promise((resolve) => {
       const lookup = new AbortController();
       const verifiedIds = /* @__PURE__ */ new Map();
+      const confirmedIds = /* @__PURE__ */ new Set();
       const requestedIds = /* @__PURE__ */ new Set();
       const initialStatuses = /* @__PURE__ */ new Map();
       const discovered = /* @__PURE__ */ new Map();
       const ambiguous = /* @__PURE__ */ new Set();
       const cursor = new ShareListCursor();
+      const search = new ShareContactSearch();
+      let searchMode = false;
+      let searchIndex = 0;
+      let searchStage = "";
       let panel = null;
       let finished = false;
       let processing = false;
@@ -293,6 +357,10 @@
       let timer = window.setTimeout(finishWaiting, waitLimit);
       const poll = window.setInterval(processPanel, POLL_INTERVAL_MS);
       function initialFailure() {
+        if (searchMode) return {
+          status: "failed",
+          message: `自动分享失败：原生分享面板搜索抖音号 ${ids[searchIndex]} 后，未找到身份唯一且可分享的好友。请核对抖音号及私信权限，未发送给任何账号。`
+        };
         const message = !panel ? "自动分享失败：原生分享面板未打开。请先悬停原版分享按钮，确认已登录且能看到好友。" : !contactsFound ? "自动分享失败：面板中没有可用好友。请先手动向目标好友分享一次，再重试。" : !identitiesFound ? "自动分享失败：无法核对好友抖音号，账号资料可能不可用。请确认已登录并先手动分享给该好友。" : `自动分享失败：最近分享列表中未找到抖音号 ${missing.join("、")}。请核对账号并先手动向该好友分享一次。`;
         return { status: "failed", message };
       }
@@ -308,7 +376,15 @@
       function identify(contact) {
         return contact.douyinId ?? (contact.secUid ? verifiedIds.get(contact.secUid) ?? null : null);
       }
+      function confirmAccount(id) {
+        if (confirmedIds.has(id)) return;
+        confirmedIds.add(id);
+        confirmed++;
+      }
       function lookupUnknown(contacts) {
+        if (!searchMode && contacts.length !== 1) return null;
+        if (searchMode && exactContact(contacts, ids[planned ? next : searchIndex])) return null;
+        if (searchMode && (!panel || !search.hasFreshResults(panel))) return null;
         const pending = [];
         for (const contact of contacts) {
           const secUid = contact.secUid;
@@ -324,6 +400,7 @@
         const matches = contacts.filter((contact) => identify(contact) === id);
         if (matches.length !== 1) return void 0;
         const target = matches[0];
+        if (target.secUid && verifiedIds.has(target.secUid) && verifiedIds.get(target.secUid) !== id) return void 0;
         if (target.secUid && contacts.some((contact) => contact !== target && contact.secUid === target.secUid)) return void 0;
         return target;
       }
@@ -390,7 +467,12 @@
         const feedback = [...document.querySelectorAll('[role="status"],[role="alert"]')].filter((element) => initialStatuses.get(element) !== element.textContent).map((element) => element.textContent ?? "");
         if (feedback.some((text) => /发送失败|分享失败/.test(text))) return "failure";
         if (feedback.some((text) => /发送成功|分享成功|已发送/.test(text))) return "success";
-        if (direct && /^(已分享|已发送)$/.test(currentSend?.textContent?.trim() ?? "")) return "success";
+        if (direct && hasSharedLabel(currentSend)) return "success";
+        if (direct && waiting) {
+          const livePanel = findSharePanel();
+          const liveContact = livePanel ? exactContact(findRecentContacts(livePanel, Number.MAX_SAFE_INTEGER), ids[next - 1]) : void 0;
+          if (liveContact?.key === planned?.[next - 1]?.key && hasSharedLabel(liveContact?.sendButton ?? null)) return "success";
+        }
         return null;
       }
       async function advance() {
@@ -406,7 +488,8 @@
             return;
           }
           if (!feedback2) return;
-          confirmed += direct ? 1 : ids.length;
+          if (direct) confirmAccount(ids[next - 1]);
+          else ids.forEach(confirmAccount);
           waiting = false;
           armDeadline();
         }
@@ -435,11 +518,26 @@
         }
         panel = currentPanel;
         panel.setAttribute(OWNED_ATTRIBUTE, "");
+        if (direct && next > 0 && !confirmedIds.has(ids[next - 1])) {
+          const previous = exactContact(findRecentContacts(panel, Number.MAX_SAFE_INTEGER), ids[next - 1]);
+          if (previous?.key === planned?.[next - 1]?.key && hasSharedLabel(previous?.sendButton ?? null)) confirmAccount(ids[next - 1]);
+        }
+        searchMode || (searchMode = Boolean(findShareSearch(panel)));
+        if (searchMode) {
+          const id = ids[planned ? next : searchIndex];
+          const stage = `${planned ? "send" : "verify"}:${id}`;
+          if (stage !== searchStage) {
+            searchStage = stage;
+            armDeadline();
+          }
+          const state = search.prepare(panel, id);
+          if (state !== "ready") return;
+        }
         let contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
         const signature = contactSignature(contacts);
         if (signature !== lastSignature) {
           lastSignature = signature;
-          if (planned && rechecking) armDeadline();
+          if (planned && rechecking && !searchMode) armDeadline();
         }
         if (!planned || direct && !exactContact(contacts, ids[next])) {
           rechecking = direct;
@@ -455,6 +553,7 @@
             if (!currentPanel) return;
             panel = currentPanel;
             panel.setAttribute(OWNED_ATTRIBUTE, "");
+            if (searchMode && search.prepare(panel, ids[planned ? next : searchIndex]) !== "ready") return;
             contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
             if (contacts.some((contact) => contact.secUid && !identify(contact) && !requestedIds.has(contact.secUid))) return;
           }
@@ -462,6 +561,23 @@
         if (!planned) {
           contactsFound || (contactsFound = contacts.length > 0);
           identitiesFound || (identitiesFound = contacts.some(identify));
+          if (searchMode) {
+            const id = ids[searchIndex];
+            const match = exactContact(contacts, id);
+            if (!match?.sendButton) return;
+            if ([...discovered.values()].some((contact) => contact.key === match.key)) {
+              finish({ status: "failed", message: `搜索结果的账号身份冲突，无法核对抖音号 ${id}，未发送给任何账号。` });
+              return;
+            }
+            discovered.set(id, match);
+            if (match.secUid) verifiedIds.set(match.secUid, id);
+            searchIndex++;
+            if (searchIndex === ids.length) {
+              planned = ids.map((account) => discovered.get(account));
+              direct = true;
+            }
+            return;
+          }
           const visibleMatches = ids.map((id) => exactContact(contacts, id));
           for (const [index, id] of ids.entries()) {
             const match = visibleMatches[index];
@@ -526,11 +642,21 @@
         const target = direct ? exactContact(contacts, ids[next]) : void 0;
         rechecking = direct && !target;
         if (rechecking) {
-          cursor.advance(panel, next);
+          if (!searchMode) cursor.advance(panel, next);
+          return;
+        }
+        if (searchMode && target?.key !== planned[next].key) {
+          finish({ status: "failed", message: `搜索结果身份发生变化，无法核对抖音号 ${ids[next]}，已停止发送（已提交 ${submitted}/${ids.length} 个账号）。` });
           return;
         }
         const send = direct ? target?.sendButton : panel.querySelector('[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]');
         if (!send || !send.isConnected || !panel.contains(send) || send.matches(":disabled,[aria-disabled='true']")) return;
+        if (direct && hasSharedLabel(send)) {
+          confirmAccount(ids[next]);
+          next++;
+          armDeadline();
+          return;
+        }
         snapshot();
         currentSend = send;
         submitted += direct ? 1 : ids.length;
@@ -630,7 +756,7 @@
         <div class="recipients" role="group" aria-labelledby="recipients-label"></div>
         <button class="add-id" type="button">添加抖音号</button>
         <p id="share-help">每栏填写一个抖音号。全部留空并保存可关闭自动分享。</p>
-        <p>请先在抖音中手动向该好友分享一次，使其出现在最近分享列表。脚本核对账号身份后才会发送。</p>
+        <p>优先在原生分享面板按抖音号搜索，核对全部账号身份后发送。目标需允许私信；没有搜索入口的旧版面板需先手动分享，使好友出现在最近列表。</p>
         <p class="feedback" role="status" aria-live="polite"></p>
         <div class="actions"><button class="cancel-settings" type="button">取消</button><button class="primary" type="submit">保存</button></div>
       </form>
