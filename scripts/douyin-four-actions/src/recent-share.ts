@@ -4,8 +4,11 @@ export interface RecentContact {
   readonly key: string;
   readonly douyinId: string | null;
   readonly element: HTMLElement;
+  readonly identityConflict?: boolean;
+  readonly nickname: string;
   readonly secUid: string | null;
   readonly sendButton: HTMLElement | null;
+  readonly userId: string | null;
 }
 
 const SKIP_LABEL = /^(更多|展开|收起|取消|关闭|搜索|全部|返回|发送|分享|完成|上一步)$/;
@@ -32,7 +35,24 @@ function contactDouyinId(element: HTMLElement): string | null {
   return explicitId?.toLowerCase() ?? null;
 }
 
-interface UserIdentity { douyinId: string | null; secUid: string | null }
+function contactNickname(element: HTMLElement): string {
+  const own = [...element.childNodes]
+    .filter((node) => node.nodeType === Node.TEXT_NODE)
+    .map((node) => node.textContent?.trim() ?? "")
+    .find(Boolean);
+  const nested = [...element.querySelectorAll<HTMLElement>("span,div,p")]
+    .filter((node) => !node.children.length && !node.closest("button,[role='button']"))
+    .map((node) => node.textContent?.trim() ?? "")
+    .find((value) => value && !SKIP_LABEL.test(value) && !/^\d[\d,.]*\s*(?:万|亿|千|k|m)?$/i.test(value));
+  return own ?? nested ?? element.querySelector("img")?.getAttribute("alt")?.trim() ?? "";
+}
+
+function contactUserId(element: HTMLElement): string | null {
+  const owner = element.matches("[data-userid]") ? element : element.querySelector<HTMLElement>("[data-userid]");
+  return owner?.getAttribute("data-userid")?.trim() || null;
+}
+
+interface UserIdentity { douyinId: string | null; identityConflict?: boolean; secUid: string | null }
 
 function identityFromProps(value: unknown, depth = 0): UserIdentity | null {
   if (!value || typeof value !== "object" || depth > 3) return null;
@@ -82,7 +102,7 @@ function checkedIdentity(row: HTMLElement, identity: UserIdentity, profileSecUid
   const explicit = contactDouyinId(row);
   if ((explicit && identity.douyinId && explicit !== identity.douyinId)
     || (profileSecUid && identity.secUid && profileSecUid !== identity.secUid)) {
-    return { douyinId: null, secUid: null };
+    return { douyinId: null, identityConflict: true, secUid: null };
   }
   return { douyinId: explicit ?? identity.douyinId, secUid: identity.secUid };
 }
@@ -130,7 +150,10 @@ export function findRecentContacts(root: ParentNode, limit = 6): RecentContact[]
       if (seen.has(label)) continue;
       seen.add(label);
     }
-    contacts.push({ key, ...identity, element, sendButton: rowSend(element) });
+    contacts.push({
+      key, ...identity, element, nickname: contactNickname(element),
+      sendButton: rowSend(element), userId: contactUserId(element),
+    });
     if (contacts.length === limit) break;
   }
   return contacts;

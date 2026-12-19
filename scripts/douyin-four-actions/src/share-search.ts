@@ -1,3 +1,10 @@
+export interface ShareAccount {
+  readonly douyinId: string;
+  readonly secUid: string;
+  readonly userId: string | null;
+  readonly nickname: string;
+}
+
 export function findShareSearch(panel: HTMLElement): HTMLInputElement | undefined {
   return [...panel.querySelectorAll<HTMLInputElement>("input")].find((input) =>
     !input.disabled && !input.readOnly && input.type !== "hidden"
@@ -6,6 +13,54 @@ export function findShareSearch(panel: HTMLElement): HTMLInputElement | undefine
       && (input.type === "search" || input.getAttribute("role") === "searchbox"
         || /搜索|search/i.test(`${input.placeholder} ${input.getAttribute("aria-label") ?? ""}`)),
   );
+}
+
+function validAccount(value: unknown): value is string {
+  return typeof value === "string" && /^[\w.-]{2,30}$/.test(value);
+}
+
+/**
+ * Resolve a Douyin ID through the same first-party user search the web app
+ * uses. The native friend panel only searches nicknames, so a configured
+ * Douyin ID must first be mapped to the friend's nickname and sec_uid.
+ */
+export async function resolveShareAccount(douyinId: string, signal: AbortSignal): Promise<ShareAccount | null> {
+  const url = new URL("/aweme/v1/web/discover/search/", location.origin);
+  url.search = new URLSearchParams({
+    device_platform: "webapp",
+    aid: "6383",
+    channel: "channel_pc_web",
+    search_channel: "aweme_user_web",
+    keyword: douyinId,
+    search_source: "normal_search",
+    query_correct_type: "1",
+    is_filter_search: "0",
+    offset: "0",
+    count: "20",
+  }).toString();
+  try {
+    const response = await fetch(url, { credentials: "same-origin", signal });
+    if (!response.ok) return null;
+    const data = await response.json() as { status_code?: number; user_list?: Array<{ user_info?: Record<string, unknown> }> };
+    if (data.status_code !== undefined && data.status_code !== 0) return null;
+    const matches = (data.user_list ?? []).flatMap((item) => {
+      const user = item.user_info;
+      if (!user) return [];
+      const account = user["unique_id"];
+      const secUid = user["sec_uid"];
+      const nickname = user["nickname"];
+      const userId = user["uid"] ?? user["user_id"];
+      if (!validAccount(account) || typeof secUid !== "string" || !secUid
+        || typeof nickname !== "string" || !nickname.trim()) return [];
+      return account.toLowerCase() === douyinId.toLowerCase()
+        ? [{ douyinId: account.toLowerCase(), secUid, userId: typeof userId === "string" || typeof userId === "number" ? String(userId) : null, nickname: nickname.trim() }]
+        : [];
+    });
+    const identities = new Set(matches.map((match) => match.secUid));
+    return matches.length === 1 && identities.size === 1 ? matches[0] : null;
+  } catch {
+    return null;
+  }
 }
 
 export class ShareContactSearch {
@@ -21,18 +76,18 @@ export class ShareContactSearch {
     )].join("|");
   }
 
-  prepare(panel: HTMLElement, id: string): "unavailable" | "changed" | "waiting" | "ready" {
+  prepare(panel: HTMLElement, query: string): "unavailable" | "changed" | "waiting" | "ready" {
     const input = findShareSearch(panel);
     if (!input) return "unavailable";
-    if (input !== this.input || id !== this.query || input.value !== id) {
+    if (input !== this.input || query !== this.query || input.value !== query) {
       this.input = input;
-      this.query = id;
+      this.query = query;
       this.readyAt = Date.now() + 350;
       this.previousNodes = [...panel.querySelectorAll("img,[role='option'],[data-douyin-id]")];
       this.previousContent = this.content(panel);
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
       if (!setter) return "unavailable";
-      setter.call(input, id);
+      setter.call(input, query);
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.dispatchEvent(new Event("change", { bubbles: true }));
       return "changed";
