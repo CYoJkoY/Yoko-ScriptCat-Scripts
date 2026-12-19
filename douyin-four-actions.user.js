@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.5.8
+// @version      1.5.9
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示点赞、收藏、分享计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
@@ -50,6 +50,44 @@
       (input) => !input.disabled && !input.readOnly && input.type !== "hidden" && !input.closest('[hidden],[aria-hidden="true"]') && getComputedStyle(input).display !== "none" && (input.type === "search" || input.getAttribute("role") === "searchbox" || /搜索|search/i.test(`${input.placeholder} ${input.getAttribute("aria-label") ?? ""}`))
     );
   }
+  function validAccount(value) {
+    return typeof value === "string" && /^[\w.-]{2,30}$/.test(value);
+  }
+  async function resolveShareAccount(douyinId, signal) {
+    const url = new URL("/aweme/v1/web/discover/search/", location.origin);
+    url.search = new URLSearchParams({
+      device_platform: "webapp",
+      aid: "6383",
+      channel: "channel_pc_web",
+      search_channel: "aweme_user_web",
+      keyword: douyinId,
+      search_source: "normal_search",
+      query_correct_type: "1",
+      is_filter_search: "0",
+      offset: "0",
+      count: "20"
+    }).toString();
+    try {
+      const response = await fetch(url, { credentials: "same-origin", signal });
+      if (!response.ok) return null;
+      const data = await response.json();
+      if (data.status_code !== void 0 && data.status_code !== 0) return null;
+      const matches = (data.user_list ?? []).flatMap((item) => {
+        const user = item.user_info;
+        if (!user) return [];
+        const account = user["unique_id"];
+        const secUid = user["sec_uid"];
+        const nickname = user["nickname"];
+        const userId = user["uid"] ?? user["user_id"];
+        if (!validAccount(account) || typeof secUid !== "string" || !secUid || typeof nickname !== "string" || !nickname.trim()) return [];
+        return account.toLowerCase() === douyinId.toLowerCase() ? [{ douyinId: account.toLowerCase(), secUid, userId: typeof userId === "string" || typeof userId === "number" ? String(userId) : null, nickname: nickname.trim() }] : [];
+      });
+      const identities = new Set(matches.map((match) => match.secUid));
+      return matches.length === 1 && identities.size === 1 ? matches[0] : null;
+    } catch {
+      return null;
+    }
+  }
   var ShareContactSearch = class {
     constructor() {
       __publicField(this, "input", null);
@@ -63,18 +101,18 @@
         (element) => `${element.getAttribute("src")}:${element.getAttribute("href")}:${element.getAttribute("data-douyin-id")}`
       )].join("|");
     }
-    prepare(panel, id) {
+    prepare(panel, query) {
       const input = findShareSearch(panel);
       if (!input) return "unavailable";
-      if (input !== this.input || id !== this.query || input.value !== id) {
+      if (input !== this.input || query !== this.query || input.value !== query) {
         this.input = input;
-        this.query = id;
+        this.query = query;
         this.readyAt = Date.now() + 350;
         this.previousNodes = [...panel.querySelectorAll("img,[role='option'],[data-douyin-id]")];
         this.previousContent = this.content(panel);
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
         if (!setter) return "unavailable";
-        setter.call(input, id);
+        setter.call(input, query);
         input.dispatchEvent(new Event("input", { bubbles: true }));
         input.dispatchEvent(new Event("change", { bubbles: true }));
         return "changed";
@@ -144,6 +182,15 @@
     const explicitId = text.match(/抖音号\s*[:：]\s*([\w.-]{2,30})/i)?.[1];
     return explicitId?.toLowerCase() ?? null;
   }
+  function contactNickname(element) {
+    const own = [...element.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent?.trim() ?? "").find(Boolean);
+    const nested = [...element.querySelectorAll("span,div,p")].filter((node) => !node.children.length && !node.closest("button,[role='button']")).map((node) => node.textContent?.trim() ?? "").find((value) => value && !SKIP_LABEL.test(value) && !/^\d[\d,.]*\s*(?:万|亿|千|k|m)?$/i.test(value));
+    return own ?? nested ?? element.querySelector("img")?.getAttribute("alt")?.trim() ?? "";
+  }
+  function contactUserId(element) {
+    const owner = element.matches("[data-userid]") ? element : element.querySelector("[data-userid]");
+    return owner?.getAttribute("data-userid")?.trim() || null;
+  }
   function identityFromProps(value, depth = 0) {
     if (!value || typeof value !== "object" || depth > 3) return null;
     const record = value;
@@ -188,7 +235,7 @@
   function checkedIdentity(row, identity, profileSecUid) {
     const explicit = contactDouyinId(row);
     if (explicit && identity.douyinId && explicit !== identity.douyinId || profileSecUid && identity.secUid && profileSecUid !== identity.secUid) {
-      return { douyinId: null, secUid: null };
+      return { douyinId: null, identityConflict: true, secUid: null };
     }
     return { douyinId: explicit ?? identity.douyinId, secUid: identity.secUid };
   }
@@ -230,7 +277,14 @@
         if (seen.has(label)) continue;
         seen.add(label);
       }
-      contacts.push({ key, ...identity, element, sendButton: rowSend(element) });
+      contacts.push({
+        key,
+        ...identity,
+        element,
+        nickname: contactNickname(element),
+        sendButton: rowSend(element),
+        userId: contactUserId(element)
+      });
       if (contacts.length === limit) break;
     }
     return contacts;
@@ -290,7 +344,7 @@
   var PENDING_CLASS = "yoko-douyin-background-share";
   var OWNED_ATTRIBUTE = "data-yoko-background-share";
   var POLL_INTERVAL_MS = 250;
-  var SEND_ACK_TIMEOUT_MS = 600;
+  var SEND_ACK_TIMEOUT_MS = 250;
   var LIST_PATIENCE_MS = 45e3;
   function installBackgroundStyle() {
     if (document.getElementById(`${PENDING_CLASS}-style`)) return;
@@ -325,6 +379,7 @@
       const verifiedIds = /* @__PURE__ */ new Map();
       const confirmedIds = /* @__PURE__ */ new Set();
       const requestedIds = /* @__PURE__ */ new Set();
+      const resolvedAccounts = /* @__PURE__ */ new Map();
       const initialStatuses = /* @__PURE__ */ new Map();
       const discovered = /* @__PURE__ */ new Map();
       const ambiguous = /* @__PURE__ */ new Set();
@@ -353,6 +408,23 @@
       let searchingList = false;
       let lastSignature = "";
       let waitLimit = 8e3;
+      function account(id) {
+        return resolvedAccounts.get(id);
+      }
+      function matchesTarget(contact, id) {
+        const target = account(id);
+        if (!target) return contact.douyinId === id || Boolean(contact.secUid && verifiedIds.get(contact.secUid) === id);
+        if (contact.identityConflict) return false;
+        const stableFields = [
+          [target.userId, contact.userId],
+          [target.secUid, contact.secUid],
+          [target.douyinId, contact.douyinId]
+        ];
+        const presentFields = stableFields.filter(([expected, actual]) => expected && actual);
+        if (presentFields.some(([expected, actual]) => expected !== actual)) return false;
+        if (presentFields.length) return true;
+        return Boolean(contact.nickname) && contact.nickname === target.nickname;
+      }
       const observer = new MutationObserver(processPanel);
       let timer = window.setTimeout(finishWaiting, waitLimit);
       const poll = window.setInterval(processPanel, POLL_INTERVAL_MS);
@@ -374,7 +446,10 @@
         timer = window.setTimeout(finishWaiting, LIST_PATIENCE_MS);
       }
       function identify(contact) {
-        return contact.douyinId ?? (contact.secUid ? verifiedIds.get(contact.secUid) ?? null : null);
+        if (contact.douyinId) return contact.douyinId;
+        const secId = contact.secUid ? verifiedIds.get(contact.secUid) ?? null : null;
+        if (secId) return secId;
+        return [...resolvedAccounts.keys()].filter((id) => matchesTarget(contact, id)).length === 1 ? [...resolvedAccounts.keys()].find((id) => matchesTarget(contact, id)) ?? null : null;
       }
       function confirmAccount(id) {
         if (confirmedIds.has(id)) return;
@@ -397,11 +472,15 @@
         return pending.length ? Promise.all(pending) : null;
       }
       function exactContact(contacts, id) {
-        const matches = contacts.filter((contact) => identify(contact) === id);
+        const matches = contacts.filter((contact) => matchesTarget(contact, id));
         if (matches.length !== 1) return void 0;
         const target = matches[0];
-        if (target.secUid && verifiedIds.has(target.secUid) && verifiedIds.get(target.secUid) !== id) return void 0;
+        const resolved = account(id);
+        if (target.secUid && resolved?.secUid && target.secUid !== resolved.secUid) return void 0;
+        if (target.userId && resolved?.userId && target.userId !== resolved.userId) return void 0;
+        if (target.douyinId && target.douyinId !== id) return void 0;
         if (target.secUid && contacts.some((contact) => contact !== target && contact.secUid === target.secUid)) return void 0;
+        if (target.userId && contacts.some((contact) => contact !== target && contact.userId === target.userId)) return void 0;
         return target;
       }
       function snapshot() {
@@ -530,7 +609,22 @@
             searchStage = stage;
             armDeadline();
           }
-          const state = search.prepare(panel, id);
+          if (!account(id)) {
+            if (!rechecking && missing.includes(id)) {
+              const resolved = await resolveShareAccount(id, lookup.signal);
+              if (finished) return;
+              if (signal.aborted || !isCurrentVideo()) {
+                cancel();
+                return;
+              }
+              if (resolved) resolvedAccounts.set(id, resolved);
+              else {
+                finish({ status: "failed", message: `自动分享失败：无法在抖音搜索中唯一定位抖音号 ${id}，请核对账号后重试，未发送给任何账号。` });
+                return;
+              }
+            } else return;
+          }
+          const state = search.prepare(panel, account(id).nickname);
           if (state !== "ready") return;
         }
         let contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
@@ -553,7 +647,10 @@
             if (!currentPanel) return;
             panel = currentPanel;
             panel.setAttribute(OWNED_ATTRIBUTE, "");
-            if (searchMode && search.prepare(panel, ids[planned ? next : searchIndex]) !== "ready") return;
+            if (searchMode) {
+              const target2 = account(ids[planned ? next : searchIndex]);
+              if (!target2 || search.prepare(panel, target2.nickname) !== "ready") return;
+            }
             contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
             if (contacts.some((contact) => contact.secUid && !identify(contact) && !requestedIds.has(contact.secUid))) return;
           }
@@ -565,7 +662,7 @@
             const id = ids[searchIndex];
             const match = exactContact(contacts, id);
             if (!match?.sendButton) return;
-            if ([...discovered.values()].some((contact) => contact.key === match.key)) {
+            if ([...discovered.values()].some((contact) => contact.key === match.key || match.userId && contact.userId === match.userId)) {
               finish({ status: "failed", message: `搜索结果的账号身份冲突，无法核对抖音号 ${id}，未发送给任何账号。` });
               return;
             }
@@ -573,7 +670,7 @@
             if (match.secUid) verifiedIds.set(match.secUid, id);
             searchIndex++;
             if (searchIndex === ids.length) {
-              planned = ids.map((account) => discovered.get(account));
+              planned = ids.map((account2) => discovered.get(account2));
               direct = true;
             }
             return;
@@ -646,6 +743,10 @@
           return;
         }
         if (searchMode && target?.key !== planned[next].key) {
+          finish({ status: "failed", message: `搜索结果身份发生变化，无法核对抖音号 ${ids[next]}，已停止发送（已提交 ${submitted}/${ids.length} 个账号）。` });
+          return;
+        }
+        if (searchMode && (!target || !exactContact(contacts, ids[next]))) {
           finish({ status: "failed", message: `搜索结果身份发生变化，无法核对抖音号 ${ids[next]}，已停止发送（已提交 ${submitted}/${ids.length} 个账号）。` });
           return;
         }
