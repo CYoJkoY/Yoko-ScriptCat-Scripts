@@ -9,6 +9,7 @@ const POLL_INTERVAL_MS = 150;
 const SEND_SETTLE_MS = 220;
 const TARGET_TIMEOUT_MS = 10_000;
 const LIST_PATIENCE_MS = 15_000;
+const NICKNAME_PATIENCE_MS = 1800;
 
 export interface ShareResult {
   readonly status: "sent" | "submitted" | "failed" | "cancelled" | "skipped";
@@ -111,7 +112,8 @@ export function autoShare(
     let processing = false;
     let finished = false;
     let searchMode = false;
-    let targetStartedAt = 0;
+    let queryStartedAt = 0;
+    let searchAll = false;
     let targetStage = "";
     let deadlineTimer = 0;
     let settleTimer = 0;
@@ -206,9 +208,9 @@ export function autoShare(
       deadlineTimer = window.setTimeout(() => {
         if (waiting || finished) return;
         const id = ids[next];
-        recordFailure(id, "分享面板中未找到唯一好友");
+        recordFailure(id, resolvedAccounts.has(id) ? "分享面板中未找到唯一好友"
+          : "无法解析该抖音号，且面板中无唯一身份匹配");
         next++;
-        targetStartedAt = 0;
         targetStage = "";
         void Promise.resolve().then(processPanel);
       }, searchMode ? TARGET_TIMEOUT_MS : LIST_PATIENCE_MS);
@@ -217,7 +219,8 @@ export function autoShare(
     function beginTarget(id: string): void {
       if (targetStage === id) return;
       targetStage = id;
-      targetStartedAt = Date.now();
+      queryStartedAt = 0;
+      searchAll = false;
       armDeadline();
     }
 
@@ -261,7 +264,6 @@ export function autoShare(
       const id = ids[next];
       recordFailure(id, reason);
       next++;
-      targetStartedAt = 0;
       targetStage = "";
       window.clearTimeout(deadlineTimer);
       if (next >= ids.length) finishSummary();
@@ -285,18 +287,22 @@ export function autoShare(
       if (target) return target;
       const account = resolvedAccounts.get(id) ?? await accountFor(id);
       if (finished || signal.aborted || !isCurrentVideo()) return undefined;
+      if (findSharePanel() !== currentPanel) return undefined;
       contacts = findRecentContacts(currentPanel, Number.MAX_SAFE_INTEGER);
       target = exactContact(contacts, id, account ?? undefined, verifiedIds, verifiedUserIds);
       if (target) return target;
       if (!searchMode) return undefined;
-      const query = account?.nickname ?? id;
+      const query = searchAll ? "" : account?.nickname ?? id;
       const state = search.prepare(currentPanel, query);
+      if (state === "changed") queryStartedAt = Date.now();
       if (state !== "ready") return undefined;
       contacts = findRecentContacts(currentPanel, Number.MAX_SAFE_INTEGER);
       target = exactContact(contacts, id, account ?? undefined, verifiedIds, verifiedUserIds);
       if (target) return target;
-      if (Date.now() - targetStartedAt < 1800) return undefined;
-      skipCurrent(account ? "搜索结果未匹配该抖音号" : "无法解析该抖音号");
+      if (!searchAll && Date.now() - queryStartedAt >= NICKNAME_PATIENCE_MS) {
+        searchAll = true;
+        search.prepare(currentPanel, "");
+      }
       return undefined;
     }
 
@@ -314,7 +320,6 @@ export function autoShare(
         confirm(id);
         next++;
         targetStage = "";
-        targetStartedAt = 0;
         return false;
       }
       if (!refreshed.sendButton && !refreshed.element.matches('[aria-selected="true"],[aria-pressed="true"]')) refreshed.element.click();
@@ -366,7 +371,7 @@ export function autoShare(
       if (signal.aborted || !isCurrentVideo()) { cancel(); return; }
       if (finished || waiting || id !== ids[next]) return;
       if (!target) {
-        if (!searchMode) cursor.advance(panel, next);
+        if (!searchMode || searchAll) cursor.advance(panel, next);
         return;
       }
       sendTarget(panel, id);
