@@ -68,7 +68,7 @@ export function ensureShareSettings(): ShadowRoot {
         <div class="recipients" role="group" aria-labelledby="recipients-label"></div>
         <button class="add-id" type="button">添加抖音号</button>
         <p id="share-help">每栏填写一个抖音号。全部留空并保存可关闭自动分享。</p>
-        <p>请先在抖音中手动向该好友分享一次，使其出现在最近分享列表。脚本核对账号身份后才会发送。</p>
+        <p>优先在原生分享面板按抖音号搜索，核对全部账号身份后发送。目标需允许私信；没有搜索入口的旧版面板需先手动分享，使好友出现在最近列表。</p>
         <p class="feedback" role="status" aria-live="polite"></p>
         <div class="actions"><button class="cancel-settings" type="button">取消</button><button class="primary" type="submit">保存</button></div>
       </form>
