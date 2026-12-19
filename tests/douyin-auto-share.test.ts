@@ -347,7 +347,9 @@ describe("current native share layout", () => {
     const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
       status_code: 0, user: { sec_uid: "sec_0", unique_id: "first_88" },
     }), { status: 200 }));
-    const result = await autoShare(share, ["first_88"], controller.signal, () => true);
+    const pending = autoShare(share, ["first_88"], controller.signal, () => true);
+    for (let step = 0; step < 5; step++) await vi.advanceTimersByTimeAsync(500);
+    const result = await pending;
     expect(result.status).toBe("sent");
     expect(sends[0]).toHaveBeenCalledTimes(1);
     const url = new URL(String(request.mock.calls[0][0]));
@@ -399,6 +401,7 @@ describe("current native share layout", () => {
     second.replaceWith(second.cloneNode(true));
     const pending = autoShare(share, ["first_88", "second_99"], controller.signal, () => true);
     await vi.advanceTimersByTimeAsync(3000);
+    await vi.advanceTimersByTimeAsync(8000);
     const result = await pending;
     expect(result.status).toBe("submitted");
     expect(result.message).toContain("2/2");
@@ -437,6 +440,34 @@ describe("current native share layout", () => {
     }), { status: 200 }));
     const contact = { key: "sec_0", douyinId: null, secUid: "sec_0", element: document.createElement("div"), sendButton: null };
     expect(await resolveContactId(contact, controller.signal)).toBeNull();
+  });
+
+  it("rematches refreshed per-friend rows by profile sec_uid instead of their changed row key", async () => {
+    const { share, panel, sends } = floatingPanel(["first_88", "second_99"]);
+    Object.defineProperty(panel.children[1], "__reactProps$fixture", { configurable: true, value: { user: { sec_uid: "sec_0" } } });
+    const request = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const secUid = new URL(String(input)).searchParams.get("sec_user_id");
+      return new Response(JSON.stringify({ status_code: 0, user: { sec_uid: secUid, unique_id: secUid === "sec_1" ? "second_99" : "first_88" } }), { status: 200 });
+    });
+    let refreshedOnce = false;
+    sends[0].mockImplementation(() => {
+      if (refreshedOnce) return;
+      refreshedOnce = true;
+      const refreshed = panel.children[1].cloneNode(true) as HTMLElement;
+      Object.defineProperty(refreshed, "__reactProps$fixture", { configurable: true, value: { user: { sec_uid: "sec_0" } } });
+      refreshed.querySelector("button")!.addEventListener("click", () => { refreshed.querySelector("button")!.textContent = "已分享"; });
+      panel.children[1].replaceWith(refreshed);
+      const status = document.createElement("p");
+      status.setAttribute("role", "status");
+      status.textContent = "分享成功";
+      document.body.append(status);
+    });
+    const pending = autoShare(share, ["first_88"], controller.signal, () => true);
+    for (let step = 0; step < 8; step++) await vi.advanceTimersByTimeAsync(500);
+    const result = await pending;
+    expect(result.status).toBe("sent");
+    expect(sends[0]).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalled();
   });
 
   it("aborts an account lookup when cancelled and cannot send after it resolves", async () => {

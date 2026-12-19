@@ -73,6 +73,14 @@ export function autoShare(
     }, 8000);
     const poll = window.setInterval(processPanel, 250);
 
+    function identify(contact: RecentContact): Promise<string | null> {
+      if (contact.douyinId) return Promise.resolve(contact.douyinId);
+      if (!contact.secUid) return Promise.resolve(null);
+      let pending = resolvedIds.get(contact.secUid);
+      if (!pending) { pending = resolveContactId(contact, lookup.signal); resolvedIds.set(contact.secUid, pending); }
+      return pending;
+    }
+
     function snapshot(): void {
       initialStatuses.clear();
       for (const element of document.querySelectorAll<HTMLElement>('[role="status"],[role="alert"]')) initialStatuses.set(element, element.textContent);
@@ -155,13 +163,7 @@ export function autoShare(
       if (!planned) {
         const contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
         contactsFound = contacts.length > 0;
-        const identities = await Promise.all(contacts.map((contact) => {
-          if (contact.douyinId) return contact.douyinId;
-          if (!contact.secUid) return null;
-          let pending = resolvedIds.get(contact.secUid);
-          if (!pending) { pending = resolveContactId(contact, lookup.signal); resolvedIds.set(contact.secUid, pending); }
-          return pending;
-        }));
+        const identities = await Promise.all(contacts.map(identify));
         if (finished) return;
         if (signal.aborted || !isCurrentVideo()) { cancel(); return; }
         identitiesFound = identities.some(Boolean);
@@ -198,14 +200,20 @@ export function autoShare(
       }
       let target: RecentContact | null = null;
       if (direct) {
-        const candidate = currentContacts.find((contact) => contact.key === planned?.[next]?.key);
-        const verified = candidate && (candidate.douyinId === ids[next]
-          || (!candidate.douyinId && candidate.secUid === planned[next]?.secUid));
-        if (!candidate || !verified) {
-          finish({ status: "failed", message: "分享面板刷新后无法核对目标好友，已停止发送。" });
-          return;
+        const expected = planned?.[next];
+        const candidate = currentContacts.find((contact) => contact.key === expected?.key);
+        if (candidate && (candidate.douyinId === ids[next] || (!candidate.douyinId && candidate.secUid === expected?.secUid))) {
+          target = candidate;
+        } else {
+          const identities = await Promise.all(currentContacts.map(identify));
+          if (finished || signal.aborted || !isCurrentVideo()) { cancel(); return; }
+          const matches = currentContacts.filter((_, index) => identities[index] === ids[next]);
+          if (findSharePanel() !== panel || matches.length !== 1 || !matches[0].element.isConnected) {
+            finish({ status: "failed", message: "分享面板刷新后无法核对目标好友，已停止发送。" });
+            return;
+          }
+          target = matches[0];
         }
-        target = candidate;
       }
       const send = target?.sendButton ?? panel.querySelector<HTMLElement>('[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]');
       if (!send || !send.isConnected || send.matches(":disabled,[aria-disabled='true']")) return;
