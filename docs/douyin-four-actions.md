@@ -30,4 +30,8 @@
 
 ## 安装
 
-在 ScriptCat 中安装 `dist/douyin-four-actions.user.js`，然后打开 `https://www.douyin.com/` 并进入带有完整操作栏的视频。切换视频时，脚本会重新识别当前活动视频的操作栏并放置按钮。
+在 ScriptCat 中安装已发布的 [release 产物](https://raw.githubusercontent.com/CYoJkoY/Yoko-ScriptCat-Scripts/release/douyin-four-actions.user.js)（本仓库构建出的 `dist/douyin-four-actions.user.js` 内容相同，但 `dist/` 不入库），然后打开 `https://www.douyin.com/` 并进入带有完整操作栏的视频。
+
+脚本的 `@updateURL` 与 `@downloadURL` 都指向 `release` 分支根目录的产物，由 CI 在 `main` 变更后自动重建并推送；ScriptCat 因此能自动获取新版本。国内网络可用 `https://ghfast.top/https://raw.githubusercontent.com/CYoJkoY/Yoko-ScriptCat-Scripts/release/douyin-four-actions.user.js` 加速下载。
+
+切换视频时，脚本会重新识别当前活动视频的操作栏并放置按钮。
