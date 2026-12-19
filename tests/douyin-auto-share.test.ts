@@ -304,6 +304,125 @@ describe("independent share settings", () => {
 });
 
 describe("current native share layout", () => {
+  function windowedPanel(accounts: string[], refreshAfterSend = false) {
+    const { share, panel } = floatingPanel([]);
+    const viewport = document.createElement("div");
+    viewport.style.overflowY = "auto";
+    Object.defineProperties(viewport, {
+      clientHeight: { value: 200 },
+      scrollHeight: { value: Math.ceil(accounts.length / 4) * 200 },
+    });
+    panel.append(viewport);
+    const sent: string[] = [];
+    const render = (): void => {
+      const start = Math.floor(viewport.scrollTop / 200) * 4;
+      viewport.replaceChildren();
+      for (const id of accounts.slice(start, start + 4)) {
+        const row = document.createElement("div");
+        row.dataset["douyinId"] = id;
+        row.innerHTML = '<a><img alt="同名好友"></a><button>分享</button>';
+        Object.defineProperty(row, "__reactProps$fixture", { configurable: true, value: { user: { sec_uid: `sec_${id}`, unique_id: id } } });
+        const send = row.querySelector("button")!;
+        if (sent.includes(id)) send.textContent = "已分享";
+        send.addEventListener("click", () => {
+          sent.push(id);
+          send.textContent = "已分享";
+          if (refreshAfterSend) render();
+        });
+        viewport.append(row);
+      }
+    };
+    viewport.addEventListener("scroll", render);
+    render();
+    return { share, panel, viewport, sent };
+  }
+
+  it.each([false, true])("shares past four rendered friends, including when rows refresh: %s", async (refresh) => {
+    const accounts = Array.from({ length: 12 }, (_, index) => `friend_${index}`);
+    const ids = [...accounts.slice(0, 4), ...accounts.slice(4, 10).reverse()];
+    const { share, sent } = windowedPanel(accounts, refresh);
+    const pending = autoShare(share, ids, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await pending;
+    expect(result.status, result.message).toBe("sent");
+    expect(sent).toEqual(ids);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("checks the whole scrollable list before sending and reports a missing account", async () => {
+    const accounts = Array.from({ length: 9 }, (_, index) => `friend_${index}`);
+    const { share, sent } = windowedPanel(accounts);
+    const pending = autoShare(share, [...accounts, "missing_99"], controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const result = await pending;
+    expect(result.status).toBe("failed");
+    expect(result.message).toContain("missing_99");
+    expect(sent).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects conflicting profile identities across separate rendered windows", async () => {
+    const ids = Array.from({ length: 9 }, (_, index) => `friend_${index}`);
+    const { share, viewport, sent } = windowedPanel(ids);
+    viewport.addEventListener("scroll", () => {
+      const fifth = viewport.querySelector('[data-douyin-id="friend_4"]');
+      if (fifth) Object.defineProperty(fifth, "__reactProps$fixture", {
+        value: { user: { sec_uid: "sec_friend_0", unique_id: "friend_4" } },
+      });
+    });
+    const pending = autoShare(share, ids, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await pending).status).toBe("failed");
+    expect(sent).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cleans up when cancelled during the initial list traversal", async () => {
+    const ids = Array.from({ length: 9 }, (_, index) => `friend_${index}`);
+    const { share, viewport, sent } = windowedPanel(ids);
+    viewport.addEventListener("scroll", () => controller.abort());
+    const pending = autoShare(share, ids, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await pending).status).toBe("cancelled");
+    expect(sent).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cancels while seeking the fifth recipient and never sends later", async () => {
+    const ids = Array.from({ length: 9 }, (_, index) => `friend_${index}`);
+    const { share, viewport, sent } = windowedPanel(ids);
+    viewport.addEventListener("scroll", () => {
+      if (sent.length === 4) controller.abort();
+    });
+    const pending = autoShare(share, ids, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await pending;
+    expect(result.status).toBe("submitted");
+    expect(result.message).toContain("4/9");
+    expect(sent).toEqual(ids.slice(0, 4));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["wrong account", "duplicate"])("rejects a %s fifth recipient after scrolling", async (scenario) => {
+    const ids = Array.from({ length: 9 }, (_, index) => `friend_${index}`);
+    const { share, viewport, sent } = windowedPanel(ids);
+    viewport.addEventListener("scroll", () => {
+      if (sent.length !== 4) return;
+      const fifth = viewport.querySelector<HTMLElement>('[data-douyin-id="friend_4"]');
+      if (!fifth) return;
+      if (scenario === "wrong account") fifth.dataset["douyinId"] = "different_99";
+      else viewport.append(fifth.cloneNode(true));
+    });
+    const pending = autoShare(share, ids, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const result = await pending;
+    expect(result.status).toBe("failed");
+    expect(result.message).toContain("friend_4");
+    expect(result.message).toContain("4/9");
+    expect(sent).toEqual(ids.slice(0, 4));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   function floatingPanel(accounts = ["first_88", "second_99"]) {
     const share = document.createElement("button");
     share.dataset["e2e"] = "video-player-share";
@@ -535,6 +654,28 @@ describe("current native share layout", () => {
     expect(opened).toHaveBeenCalledTimes(2);
     expect(sends.map((send) => send.mock.calls.length)).toEqual([1, 1, 1, 1, 1]);
     expect(fourth.textContent).toBe("已分享");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("retries a temporarily closed panel after the fourth send without repeating previous sends", async () => {
+    const ids = Array.from({ length: 9 }, (_, index) => `friend_${index}`);
+    const { share, panel, sends } = floatingPanel(ids);
+    let closed = false;
+    let retries = 0;
+    share.addEventListener("mouseover", () => {
+      if (closed && ++retries < 3) panel.remove();
+    });
+    sends[3].mockImplementation(() => {
+      panel.children[4].querySelector("button")!.textContent = "已分享";
+      closed = true;
+      panel.remove();
+    });
+    const pending = autoShare(share, ids, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await pending;
+    expect(result.status, result.message).toBe("sent");
+    expect(retries).toBe(3);
+    expect(sends.map((send) => send.mock.calls.length)).toEqual(ids.map(() => 1));
     expect(vi.getTimerCount()).toBe(0);
   });
 });

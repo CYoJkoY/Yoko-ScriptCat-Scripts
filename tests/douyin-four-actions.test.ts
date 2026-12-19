@@ -127,16 +127,16 @@ describe("Douyin action bar integration", () => {
     expect(button?.parentElement).toBe(likeWrapper?.parentElement);
     expect(button?.nextElementSibling).toBe(likeWrapper);
     expect(likeWrapper?.contains(button)).toBe(false);
-    expect(button?.querySelector(".yoko-douyin-four-actions__count")?.textContent).toBe("—");
+    expect(button?.querySelector(".yoko-douyin-four-actions__count")?.textContent).toBe("400");
     expect(button?.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 28 28");
     expect(button?.querySelector("svg path")?.getAttribute("d")).not.toContain("M12 21");
   });
 
-  it.each(["like", "recommend", "favorite", "share"])("uses %s when it has the smallest of all four counts", (minimum) => {
+  it.each(["like", "favorite", "share"])("uses %s when it has the smallest of the three displayed counts", (minimum) => {
     const count = (action: string): string => action === minimum ? "1.2万" : "2.4万";
     document.body.innerHTML = `
       <div data-e2e="feed-active-video">
-        <button aria-label="推荐：${count("recommend")}"></button>
+        <button aria-label="推荐：0"></button>
         <div class="bar">
           <div tabindex="0"><div data-e2e="video-player-digg">${count("like")}</div></div>
           <div data-e2e="video-player-collect"><span class="action-count">${count("favorite")}</span></div>
@@ -149,7 +149,7 @@ describe("Douyin action bar integration", () => {
     expect(document.querySelector(".yoko-douyin-four-actions__count")?.textContent).toBe("1.2万");
   });
 
-  it("distinguishes a missing count from zero and refreshes when the native count becomes available", async () => {
+  it("ignores a missing or changing recommendation count", async () => {
     document.body.innerHTML = `
       <div data-e2e="feed-active-video"><div class="bar">
         <div><div data-e2e="video-player-digg">900</div></div>
@@ -160,14 +160,33 @@ describe("Douyin action bar integration", () => {
     `;
     installFor(findActions(document)!);
     const count = document.querySelector(".yoko-douyin-four-actions__count")!;
-    expect(count.textContent).toBe("—");
+    expect(count.textContent).toBe("400");
     const recommend = document.querySelector('[data-e2e="video-player-recommend"]')!;
     recommend.setAttribute("aria-label", "推荐 0");
     await new Promise((resolve) => window.setTimeout(resolve, 0));
-    expect(count.textContent).toBe("0");
-    recommend.setAttribute("aria-label", "推荐 600");
+    expect(count.textContent).toBe("400");
+    recommend.setAttribute("aria-label", "推荐 99亿");
     await new Promise((resolve) => window.setTimeout(resolve, 0));
     expect(count.textContent).toBe("400");
+  });
+
+  it("distinguishes a missing share count from zero and updates after native rerenders", async () => {
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video"><div class="bar">
+        <div><div data-e2e="video-player-digg"><span>129,000</span></div></div>
+        <div data-e2e="video-player-collect"><span class="action-count"><span>15.1万</span></span></div>
+        <div><div data-e2e="video-player-share"><svg></svg></div><span class="share-count"></span></div>
+      </div></div>
+    `;
+    installFor(findActions(document)!);
+    const count = document.querySelector(".yoko-douyin-four-actions__count")!;
+    const nativeShareCount = document.querySelector(".share-count")!;
+    expect(count.textContent).toBe("—");
+    for (const [native, expected] of [["0", "0"], ["12.9万", "12.9万"], ["4,236", "4236"]]) {
+      nativeShareCount.textContent = native;
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+      expect(count.textContent).toBe(expected);
+    }
   });
 
   it("uses the active video's bar instead of a stale hidden bar", () => {
