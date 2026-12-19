@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { autoShare } from "../scripts/douyin-four-actions/src/auto-share";
-import { resolveShareAccount } from "../scripts/douyin-four-actions/src/share-search";
+import { lookupShareAccount, resolveShareAccount } from "../scripts/douyin-four-actions/src/share-search";
 
 let controller: AbortController;
 
@@ -86,6 +86,55 @@ function searchablePanel(accounts = Array.from({ length: 8 }, (_, index) => `fri
 }
 
 describe("native recipient search", () => {
+  it.each([0, 1])("reports an explicitly blocked lookup even with status code %s and matching user data", async (statusCode) => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      status_code: statusCode, status_msg: "blocked", user_list: [{ user_info: {
+        unique_id: "Vicky94677", sec_uid: "sec_vicky94677", uid: "uid_vicky94677", nickname: "好友",
+      } }],
+    })));
+    expect(await lookupShareAccount("vicky94677", controller.signal)).toEqual({ status: "blocked" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    { payload: { status_code: 0, user_list: [] }, status: "empty" },
+    { payload: { status_code: 1 }, status: "unavailable" },
+    { payload: { status_code: 0, user_list: [
+      { user_info: { unique_id: "Vicky94677", sec_uid: "sec_a", nickname: "A" } },
+      { user_info: { unique_id: "Vicky94677", sec_uid: "sec_b", nickname: "B" } },
+    ] }, status: "ambiguous" },
+  ])("distinguishes $status from a blocked account search", async ({ payload, status }) => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify(payload)));
+    expect(await lookupShareAccount("vicky94677", controller.signal)).toEqual({ status });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reports verification blocking without sending to an unverified UID-only row, then continues to the next account", async () => {
+    const page = searchablePanel(["vicky94677", "friend_1"]);
+    page.hideIds();
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const id = new URL(String(input)).searchParams.get("keyword");
+      return new Response(JSON.stringify(id === "vicky94677"
+        ? { status_code: 0, status_msg: "blocked" }
+        : { status_code: 0, user_list: [{ user_info: {
+          unique_id: id, sec_uid: `sec_${id}`, uid: `uid_${id}`, nickname: `nick_${id}`,
+        } }] }));
+    });
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(14_000);
+    const result = await pending;
+    expect(result.status).toBe("submitted");
+    expect(result.recipients).toEqual([
+      { douyinId: "vicky94677", status: "failed", reason: expect.stringContaining("账号搜索被抖音拦截") },
+      { douyinId: "friend_1", status: "sent" },
+    ]);
+    expect(result.message).toContain("完成页面验证后重试");
+    expect(page.sent).toEqual(["friend_1"]);
+    expect(page.openedProfile).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("clears a stale nickname filter and verifies Vicky94677 by UID in the full list", async () => {
     const page = searchablePanel(["vicky94677"]);
     vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ status_code: 0, user_list: [{ user_info: {
