@@ -3,6 +3,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { autoShare } from "../scripts/douyin-four-actions/src/auto-share";
 import { ensureShareSettings, readShareIds } from "../scripts/douyin-four-actions/src/share-settings";
+import { findSharePanel } from "../scripts/douyin-four-actions/src/share-panel";
+import { findRecentContacts, resolveContactId } from "../scripts/douyin-four-actions/src/recent-share";
 
 const KEY = "yoko-douyin-four-actions-share-ids";
 let controller: AbortController;
@@ -210,7 +212,10 @@ describe("independent share settings", () => {
     const root = ensureShareSettings();
     expect(ensureShareSettings()).toBe(root);
     root.querySelector<HTMLButtonElement>(".launcher")!.click();
-    expect(root.querySelector<HTMLInputElement>("input")!.value).toBe("unique_88, friend_99");
+    expect([...root.querySelectorAll<HTMLInputElement>("input")].map((input) => input.value)).toEqual(["unique_88", "friend_99"]);
+    expect(root.querySelector(".launcher")!.textContent?.trim()).toBe("");
+    expect(root.querySelector(".launcher svg")).not.toBeNull();
+    expect(root.querySelector(".launcher")!.getAttribute("aria-label")).toBe("四连设置");
     expect(root.querySelector<HTMLElement>(".overlay")!.hidden).toBe(false);
     expect(document.querySelector('[data-e2e="video-share-container"]')).toBeNull();
   });
@@ -220,12 +225,17 @@ describe("independent share settings", () => {
     const launcher = root.querySelector<HTMLButtonElement>(".launcher")!;
     launcher.click();
     const input = root.querySelector<HTMLInputElement>("input")!;
-    input.value = "@Unique_88，friend_99 unique_88";
+    input.value = "@Unique_88";
+    root.querySelector<HTMLButtonElement>(".add-id")!.click();
+    root.querySelectorAll<HTMLInputElement>("input")[1].value = "friend_99";
+    root.querySelector<HTMLButtonElement>(".add-id")!.click();
+    root.querySelectorAll<HTMLInputElement>("input")[2].value = "unique_88";
     submitSettings(root.querySelector<HTMLFormElement>("form")!);
     expect(readShareIds()).toEqual(["unique_88", "friend_99"]);
+    expect(storage.get(KEY)).toBe("unique_88\nfriend_99");
     expect(root.querySelector<HTMLElement>(".overlay")!.hidden).toBe(true);
     launcher.click();
-    input.value = "";
+    for (const field of root.querySelectorAll<HTMLInputElement>("input")) field.value = "";
     submitSettings(root.querySelector<HTMLFormElement>("form")!);
     expect(readShareIds()).toEqual([]);
   });
@@ -237,6 +247,20 @@ describe("independent share settings", () => {
     root.querySelector<HTMLInputElement>("input")!.value = "different_99";
     root.querySelector<HTMLButtonElement>(".cancel-settings")!.click();
     expect(readShareIds()).toEqual(["unique_88"]);
+  });
+
+  it("removes individual accounts and always leaves an editable row", () => {
+    storage.set(KEY, "first_88,second_99");
+    const root = ensureShareSettings();
+    root.querySelector<HTMLButtonElement>(".launcher")!.click();
+    root.querySelector<HTMLButtonElement>(".remove-id")!.click();
+    expect(root.querySelector<HTMLInputElement>("input")!.value).toBe("second_99");
+    submitSettings(root.querySelector<HTMLFormElement>("form")!);
+    expect(readShareIds()).toEqual(["second_99"]);
+    root.querySelector<HTMLButtonElement>(".launcher")!.click();
+    root.querySelector<HTMLButtonElement>(".remove-id")!.click();
+    expect(root.querySelectorAll("input")).toHaveLength(1);
+    expect(root.querySelector<HTMLInputElement>("input")!.value).toBe("");
   });
 
   it("rejects invalid IDs rather than silently losing recipients", () => {
@@ -276,5 +300,157 @@ describe("independent share settings", () => {
     expect(root.querySelector<HTMLElement>(".overlay")!.hidden).toBe(true);
     expect(root.activeElement).toBe(launcher);
     document.removeEventListener("keydown", pageKey);
+  });
+});
+
+describe("current native share layout", () => {
+  function floatingPanel(accounts = ["first_88", "second_99"]) {
+    const share = document.createElement("button");
+    share.dataset["e2e"] = "video-player-share";
+    const shell = document.createElement("div");
+    shell.dataset["e2e"] = "video-share-container";
+    document.body.append(share, shell);
+    const panel = document.createElement("div");
+    panel.innerHTML = "<div><span>分享给朋友</span></div>";
+    vi.spyOn(panel, "getBoundingClientRect").mockReturnValue({ x: 0, y: 0, width: 300, height: 309, top: 0, left: 0, right: 300, bottom: 309, toJSON: () => ({}) });
+    const sends = accounts.map((id, index) => {
+      const row = document.createElement("div");
+      row.innerHTML = `<a href="/user/sec_${index}"><img alt="同名好友"><span>同名好友</span></a><button>分享</button>`;
+      Object.defineProperty(row, "__reactProps$fixture", { configurable: true, value: { user: { sec_uid: `sec_${index}`, unique_id: id } } });
+      const send = vi.fn(() => {
+        row.querySelector("button")!.textContent = "已分享";
+      });
+      row.querySelector("button")!.addEventListener("click", send);
+      panel.append(row);
+      return send;
+    });
+    share.addEventListener("mouseover", () => document.body.append(panel));
+    return { share, panel, sends };
+  }
+
+  it("opens by hover, ignores the empty legacy shell and sends to separate same-name accounts once", async () => {
+    const { share, panel, sends } = floatingPanel();
+    const click = vi.spyOn(share, "click");
+    const pending = autoShare(share, ["first_88", "second_99"], controller.signal, () => true);
+    expect(findSharePanel()).toBe(panel);
+    const result = await pending;
+    expect(result.status).toBe("sent");
+    expect(sends.map((send) => send.mock.calls.length)).toEqual([1, 1]);
+    expect(click).not.toHaveBeenCalled();
+    expect(getComputedStyle(panel).visibility).toBe("hidden");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("resolves a profile sec_uid to an exact Douyin account before sending", async () => {
+    const { share, panel, sends } = floatingPanel(["first_88"]);
+    Object.defineProperty(panel.children[1], "__reactProps$fixture", { configurable: true, value: {} });
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      status_code: 0, user: { sec_uid: "sec_0", unique_id: "first_88" },
+    }), { status: 200 }));
+    const result = await autoShare(share, ["first_88"], controller.signal, () => true);
+    expect(result.status).toBe("sent");
+    expect(sends[0]).toHaveBeenCalledTimes(1);
+    const url = new URL(String(request.mock.calls[0][0]));
+    expect(url.origin).toBe(location.origin);
+    expect(url.pathname).toBe("/aweme/v1/web/user/profile/other/");
+    expect(url.searchParams.get("sec_user_id")).toBe("sec_0");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("never treats a nickname @handle or an internal data-userid as a Douyin ID", () => {
+    const panel = document.createElement("div");
+    panel.innerHTML = '<button data-userid="12345"><img alt="@first_88"><span>@first_88</span></button>';
+    const contact = findRecentContacts(panel)[0];
+    expect(contact.douyinId).toBeNull();
+    expect(contact.secUid).toBeNull();
+  });
+
+  it("does not borrow another row's React identity from the parent list", () => {
+    const panel = document.createElement("div");
+    panel.innerHTML = '<button><img alt="好友"></button>';
+    const outside = { stateNode: panel, memoizedProps: { user: { unique_id: "wrong_88", sec_uid: "wrong_sec" } } };
+    Object.defineProperty(panel.firstElementChild!, "__reactFiber$fixture", { value: { stateNode: panel.firstElementChild, memoizedProps: {}, return: outside } });
+    expect(findRecentContacts(panel)[0].douyinId).toBeNull();
+  });
+
+  it("reads a row-local React user prop without relying on its component prop name", () => {
+    const panel = document.createElement("div");
+    panel.innerHTML = '<button><img alt="好友"></button>';
+    Object.defineProperty(panel.firstElementChild!, "__reactFiber$fixture", { value: {
+      stateNode: panel.firstElementChild,
+      memoizedProps: { recipientDetail: { sec_uid: "sec_88", unique_id: "friend_88" } },
+    } });
+    expect(findRecentContacts(panel)[0].douyinId).toBe("friend_88");
+  });
+
+  it("stops with a useful missing-account reason and sends nothing to other recent friends", async () => {
+    const { share, sends } = floatingPanel();
+    const pending = autoShare(share, ["first_88", "missing_99"], controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(8000);
+    const result = await pending;
+    expect(result.status).toBe("failed");
+    expect(result.message).toContain("missing_99");
+    expect(sends.every((send) => send.mock.calls.length === 0)).toBe(true);
+  });
+
+  it("reports submitted when only one of two per-friend sends is acknowledged", async () => {
+    const { share, panel, sends } = floatingPanel();
+    const second = panel.children[2].querySelector("button")!;
+    second.replaceWith(second.cloneNode(true));
+    const pending = autoShare(share, ["first_88", "second_99"], controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(3000);
+    const result = await pending;
+    expect(result.status).toBe("submitted");
+    expect(result.message).toContain("2/2");
+    expect(sends[0]).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("terminates if the next recipient remains disabled after a partial send", async () => {
+    const { share, panel, sends } = floatingPanel();
+    panel.children[2].querySelector("button")!.disabled = true;
+    const pending = autoShare(share, ["first_88", "second_99"], controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(8000);
+    const result = await pending;
+    expect(result.status).toBe("submitted");
+    expect(result.message).toContain("1/2");
+    expect(sends[0]).toHaveBeenCalledTimes(1);
+    expect(sends[1]).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not send to a replaced legacy selection while waiting for send to enable", async () => {
+    const { share, panel, send, sendClick } = fixture();
+    send.disabled = true;
+    const pending = autoShare(share, ["unique_88"], controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(0);
+    panel.querySelector<HTMLElement>("[data-douyin-id]")!.dataset["douyinId"] = "someone_else";
+    send.disabled = false;
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await pending).status).toBe("cancelled");
+    expect(sendClick).not.toHaveBeenCalled();
+  });
+
+  it("does not send when the profile response belongs to a different account", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      status_code: 0, user: { sec_uid: "someone_else", unique_id: "first_88" },
+    }), { status: 200 }));
+    const contact = { key: "sec_0", douyinId: null, secUid: "sec_0", element: document.createElement("div"), sendButton: null };
+    expect(await resolveContactId(contact, controller.signal)).toBeNull();
+  });
+
+  it("aborts an account lookup when cancelled and cannot send after it resolves", async () => {
+    const { share, panel, sends } = floatingPanel(["first_88"]);
+    Object.defineProperty(panel.children[1], "__reactProps$fixture", { configurable: true, value: {} });
+    let finishLookup!: (response: Response) => void;
+    const request = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise((resolve) => { finishLookup = resolve; }));
+    const pending = autoShare(share, ["first_88"], controller.signal, () => true);
+    controller.abort();
+    expect((await pending).status).toBe("cancelled");
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    finishLookup(new Response(JSON.stringify({ status_code: 0, user: { sec_uid: "sec_0", unique_id: "first_88" } })));
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(sends[0]).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
