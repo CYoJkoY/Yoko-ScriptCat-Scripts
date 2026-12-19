@@ -430,6 +430,97 @@ function makeChatGptToggle(composer: HTMLElement, on: boolean): HTMLButtonElemen
 }
 
 describe("reasoning toggle restore", () => {
+  it.each(["same route", "new route"])("re-audits both ChatGPT records after a delayed reset on %s", async (route) => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/c/first" });
+    const composer = installChatGptComposer();
+    const toggle = makeChatGptToggle(composer, true);
+    const clicks = vi.fn(() => toggle.setAttribute("aria-pressed", "true"));
+    toggle.addEventListener("click", clicks);
+    const effort = el("button", {
+      "data-testid": "reasoning-menu", "aria-label": "Thinking effort",
+      "aria-haspopup": "menu", "aria-expanded": "false", "aria-controls": "effort-menu",
+    }, ["Thinking effort High"]);
+    Object.defineProperty(effort, "innerText", { get: () => effort.textContent ?? "" });
+    const menu = el("div", { id: "effort-menu", role: "menu" });
+    const high = el("button", { role: "menuitemradio", "aria-checked": "false" }, ["High"]);
+    high.addEventListener("click", () => {
+      high.setAttribute("aria-checked", "true");
+      effort.textContent = "Thinking effort High";
+      effort.setAttribute("aria-expanded", "false");
+      menu.remove();
+    });
+    menu.append(high);
+    effort.addEventListener("click", () => {
+      effort.setAttribute("aria-expanded", "true");
+      document.body.append(menu);
+    });
+    composer.append(effort);
+    writeReasoningRecord({ mode: "toggle", key: "chatgpt-thinking-toggle", label: "Thinking", on: true });
+    writeReasoningRecord({ mode: "choice", key: "reasoning-menu", controlLabel: "Thinking effort", option: "High" });
+    const reasoning = createReasoning();
+    try {
+      reasoning.scheduleReasoningRestore();
+      await vi.advanceTimersByTimeAsync(100);
+      if (route === "new route") {
+        history.pushState(null, "", "/");
+        reasoning.scheduleReasoningRestore();
+      } else reasoning.noteConversationBoundary();
+      await vi.advanceTimersByTimeAsync(800);
+      toggle.setAttribute("aria-pressed", "false");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      effort.textContent = "Thinking effort Medium";
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(effort.textContent).toBe("Thinking effort High");
+      expect(clicks).toHaveBeenCalledTimes(1);
+      expect(readReasoningRecord(undefined, "toggle")?.on).toBe(true);
+    } finally {
+      reasoning.teardown();
+    }
+  });
+
+  it("keeps observing after a boundary restore finds no ChatGPT composer", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/" });
+    const composer = installChatGptComposer();
+    makeChatGptToggle(composer, true);
+    writeReasoningRecord({ mode: "toggle", key: "chatgpt-thinking-toggle", label: "Thinking", on: true });
+    const reasoning = createReasoning();
+    try {
+      reasoning.scheduleReasoningRestore();
+      await vi.advanceTimersByTimeAsync(100);
+      reasoning.noteConversationBoundary();
+      composer.remove();
+      await vi.advanceTimersByTimeAsync(1500);
+      const replacement = makeChatGptToggle(installChatGptComposer(), false);
+      replacement.addEventListener("click", () => replacement.setAttribute("aria-pressed", "true"));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(replacement.getAttribute("aria-pressed")).toBe("true");
+    } finally {
+      reasoning.teardown();
+    }
+  });
+
+  it("does not let a boundary audit override subsequent user interaction", async () => {
+    jsdom.reconfigure({ url: "https://chatgpt.com/" });
+    const composer = installChatGptComposer();
+    const toggle = makeChatGptToggle(composer, true);
+    const clicks = vi.fn(() => toggle.setAttribute("aria-pressed", "true"));
+    toggle.addEventListener("click", clicks);
+    writeReasoningRecord({ mode: "toggle", key: "chatgpt-thinking-toggle", label: "Thinking", on: true });
+    const reasoning = createReasoning();
+    try {
+      reasoning.noteConversationBoundary();
+      await vi.advanceTimersByTimeAsync(500);
+      reasoning.handleRestoreInteraction({ target: composer, type: "pointerdown", isTrusted: true } as unknown as Event);
+      toggle.setAttribute("aria-pressed", "false");
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(clicks).not.toHaveBeenCalled();
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    } finally {
+      reasoning.teardown();
+    }
+  });
+
   it.each([
     ["pointerdown", true], ["pointerdown", false],
     ["mousedown", true], ["mousedown", false],
