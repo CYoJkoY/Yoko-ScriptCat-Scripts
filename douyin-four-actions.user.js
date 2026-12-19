@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.5.5
+// @version      1.5.6
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示四项计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
@@ -16,11 +16,11 @@
 "use strict";
 (() => {
   // scripts/douyin-four-actions/src/count.ts
-  var COUNT_PATTERN = /(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?\s*(?:万|亿|千|k|m)?)/gi;
+  var COUNT_PATTERN = /^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:万|亿|千|k|m)?$/i;
   function parseCount(text) {
-    const match = text.match(COUNT_PATTERN)?.at(-1)?.replace(/\s/g, "");
-    if (match === void 0) return null;
-    const normalized = match.toLowerCase().replace(/,/g, "");
+    const trimmed = text.trim();
+    if (!COUNT_PATTERN.test(trimmed)) return null;
+    const normalized = trimmed.toLowerCase().replace(/[\s,]/g, "");
     const amount = Number.parseFloat(normalized);
     if (!Number.isFinite(amount)) return null;
     if (normalized.endsWith("亿")) return Math.round(amount * 1e8);
@@ -218,7 +218,7 @@
     panel.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
     share.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
   }
-  function autoShare(share, configuredIds, signal, isCurrentVideo) {
+  function autoShare(share, configuredIds, signal, isCurrentVideo, currentShare = () => share) {
     const ids = [...new Set(configuredIds)];
     if (!ids.length) return Promise.resolve({ status: "skipped", message: "尚未设置自动分享抖音号，可通过左下角齿轮配置。" });
     if (signal.aborted) return Promise.resolve({ status: "cancelled", message: "已取消自动分享。" });
@@ -243,6 +243,7 @@
       let contactsFound = false;
       let identitiesFound = false;
       let rechecking = false;
+      let reopenedAfter = 0;
       let lastSignature = "";
       let waitLimit = 8e3;
       const observer = new MutationObserver(processPanel);
@@ -365,6 +366,14 @@
           return;
         }
         let currentPanel = findSharePanel();
+        if (!currentPanel && direct && next > reopenedAfter) {
+          const trigger = currentShare();
+          if (trigger?.isConnected) {
+            reopenedAfter = next;
+            openSharePanel(trigger);
+            currentPanel = findSharePanel();
+          }
+        }
         if (!currentPanel) {
           rechecking = direct;
           return;
@@ -377,7 +386,7 @@
           lastSignature = signature;
           if (planned && rechecking) armDeadline();
         }
-        if (!planned || direct) {
+        if (!planned || direct && !exactContact(contacts, ids[next])) {
           rechecking = direct;
           const pending = lookupUnknown(contacts);
           if (pending) {
@@ -658,6 +667,8 @@
   var completedVideos = /* @__PURE__ */ new WeakSet();
   var sharing = null;
   var ACTIVE_VIDEO_SELECTOR = '[data-e2e="feed-active-video"], [data-e2e="sliderVideo"]';
+  var COUNT_SELECTOR = '[data-e2e*="count" i],[class*="count" i]';
+  var HIDDEN_SELECTOR = '[hidden],[aria-hidden="true"],[style*="display: none"],[style*="visibility: hidden"]';
   function isSameVideo(currentLike, originalVideo) {
     if (!currentLike) return false;
     if (!originalVideo) return false;
@@ -685,13 +696,14 @@
   function isRecommendControl(element) {
     if (element.closest(`.${BUTTON_CLASS}`) || element.closest("a[href]")) return false;
     if (/guide/i.test(element.dataset["e2e"] ?? "")) return false;
-    const label = normalize([
+    return [
       element.getAttribute("aria-label"),
       element.getAttribute("title"),
       element.textContent
-    ].filter(Boolean).join(" "));
-    if (!label || label.length > 24 || RECOMMEND_EXCLUDE.test(label)) return false;
-    return /^(?:已)?推荐(?:\d[\d.万亿]*)?$/.test(label) || label === "recommend";
+    ].some((label) => {
+      if (!label || RECOMMEND_EXCLUDE.test(label)) return false;
+      return /^(?:(?:已)?推荐|recommend)(?:[\s:：]*\d[\d,.]*(?:\s*[万亿千km])?)?$/i.test(label.trim());
+    });
   }
   function isEditableTarget(target) {
     return target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,[role='textbox']") !== null);
@@ -734,30 +746,42 @@
       for (const element of fallbackCandidates) {
         if (element.closest(`.${BUTTON_CLASS}`)) continue;
         for (const action of actionNames.slice(1)) {
-          if (matches[action] === void 0 && matchesAction(element, action)) {
+          if (matches[action] === void 0 && (action === "recommend" ? isRecommendControl(element) : matchesAction(element, action))) {
             matches[action] = element;
           }
         }
       }
       if (matches.recommend === void 0 && candidate.activeVideo) {
-        const recommendationCandidates = [
+        const recommendation = candidate.activeVideo.querySelector(douyinActions.recommend) ?? [
           ...candidate.activeVideo.querySelectorAll(
             'button,[role="button"],[data-e2e],[aria-label],[title]'
           )
-        ].filter(isRecommendControl);
-        const recommendation = recommendationCandidates.at(-1);
+        ].filter((element) => !element.closest(HIDDEN_SELECTOR) && isRecommendControl(element)).at(-1);
         if (recommendation) matches.recommend = recommendation;
       }
       if (matches.like) return matches;
     }
     return null;
   }
-  function countFor(element) {
-    const explicit = element.querySelector(
-      '[data-e2e*="count"],[class*="count"],[class*="Count"]'
-    );
-    const text = explicit?.textContent ?? element.parentElement?.textContent ?? element.textContent ?? "";
-    return parseCount(text) ?? 0;
+  function labeledCount(text, action) {
+    const label = new RegExp(`^(?:${[...LABELS[action]].sort((left, right) => right.length - left.length).join("|")})[\\s:：]*`, "i");
+    return parseCount(text.trim().replace(label, ""));
+  }
+  function uniqueCount(values) {
+    const counts = new Set(values.filter((value) => value !== null));
+    return counts.size === 1 ? counts.values().next().value ?? null : null;
+  }
+  function countFor(element, action, boundary) {
+    if (element.closest(HIDDEN_SELECTOR)) return null;
+    const read = (node) => labeledCount(node.textContent ?? "", action);
+    const visible = (node) => !node.closest(HIDDEN_SELECTOR);
+    const explicit = uniqueCount([...element.querySelectorAll(COUNT_SELECTOR)].filter(visible).map(read));
+    if (explicit !== null) return explicit;
+    const own = labeledCount(element.getAttribute("aria-label") ?? "", action) ?? uniqueCount([read(element), ...[...element.querySelectorAll("span,div")].filter(visible).map(read)]);
+    if (own !== null) return own;
+    const wrapper = element.parentElement;
+    if (!wrapper || wrapper === boundary || !boundary?.contains(wrapper)) return null;
+    return uniqueCount([...wrapper.children].filter((node) => node !== element && visible(node) && !node.matches('button,[role="button"],a') && !node.querySelector('button,[role="button"],a')).map(read));
   }
   function isActive(element, action) {
     if (element.getAttribute("aria-pressed") === "true") return true;
@@ -811,11 +835,16 @@
     ) ?? element.parentElement ?? element;
   }
   function updateCount(button, actions) {
-    const counts = actionNames.map((action) => actions[action]).filter((element) => element !== void 0).map(countFor);
-    const count = counts.length ? Math.min(...counts) : 0;
+    const counts = actionNames.map((action) => {
+      const element = actions[action];
+      return element ? countFor(element, action, button.parentElement) : null;
+    });
     const countElement = button.querySelector(`.${BUTTON_CLASS}__count`);
-    const formatted = formatCount(count);
-    if (countElement && countElement.textContent !== formatted) countElement.textContent = formatted;
+    const formatted = counts.every((count) => count !== null) ? formatCount(Math.min(...counts)) : "—";
+    if (countElement && countElement.textContent !== formatted) {
+      countElement.textContent = formatted;
+      countElement.title = formatted === "—" ? "抖音未显示完整的四项计数" : `四项最小计数：${formatted}`;
+    }
   }
   function installFor(actions) {
     ensureShareSettings();
@@ -868,7 +897,8 @@
           currentActions.share,
           readShareIds(),
           controller.signal,
-          () => isSameVideo(findActions(document)?.like, originalVideo)
+          () => isSameVideo(findActions(document)?.like, originalVideo),
+          () => findActions(document)?.share
         ) : { status: "failed", message: "未找到当前视频的分享按钮，请稍后重试。" };
       } catch {
         result = { status: "failed", message: "自动分享失败，请稍后重试。" };
@@ -907,7 +937,7 @@
       subtree: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ["aria-hidden", "class", "data-e2e", "hidden", "style"]
+      attributeFilter: ["aria-hidden", "aria-label", "class", "data-e2e", "hidden", "style", "title"]
     });
   }
   if (document.readyState === "loading") {
