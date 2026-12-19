@@ -112,8 +112,11 @@ export function findRecentContacts(root: ParentNode, limit = 6): RecentContact[]
     const label = contactLabel(element);
     const identity = contactIdentity(element);
     const key = identity.secUid ?? identity.douyinId ?? label;
-    if (!key || SKIP_LABEL.test(label) || seen.has(key)) continue;
-    seen.add(key);
+    if (!key || SKIP_LABEL.test(label)) continue;
+    if (!identity.secUid && !identity.douyinId) {
+      if (seen.has(label)) continue;
+      seen.add(label);
+    }
     contacts.push({ key, ...identity, element, sendButton: rowSend(element) });
     if (contacts.length === limit) break;
   }
