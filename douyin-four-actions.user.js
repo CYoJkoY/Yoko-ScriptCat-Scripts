@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.5.2
+// @version      1.5.3
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示四项计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@main/dist/douyin-four-actions.user.js
@@ -162,8 +162,11 @@
       const label = contactLabel(element);
       const identity = contactIdentity(element);
       const key = identity.secUid ?? identity.douyinId ?? label;
-      if (!key || SKIP_LABEL.test(label) || seen.has(key)) continue;
-      seen.add(key);
+      if (!key || SKIP_LABEL.test(label)) continue;
+      if (!identity.secUid && !identity.douyinId) {
+        if (seen.has(label)) continue;
+        seen.add(label);
+      }
       contacts.push({ key, ...identity, element, sendButton: rowSend(element) });
       if (contacts.length === limit) break;
     }
@@ -220,7 +223,8 @@
     installBackgroundStyle();
     return new Promise((resolve) => {
       const lookup = new AbortController();
-      const resolvedIds = /* @__PURE__ */ new Map();
+      const verifiedIds = /* @__PURE__ */ new Map();
+      const requestedIds = /* @__PURE__ */ new Set();
       const initialStatuses = /* @__PURE__ */ new Map();
       let panel = null;
       let finished = false;
@@ -235,6 +239,7 @@
       let missing = [...ids];
       let contactsFound = false;
       let identitiesFound = false;
+      let rechecking = false;
       const observer = new MutationObserver(processPanel);
       let timer = window.setTimeout(() => {
         const message = !panel ? "自动分享失败：原生分享面板未打开。请先悬停原版分享按钮，确认已登录且能看到好友。" : planned ? "自动分享失败：已匹配账号，但没有可用的发送按钮。请先使用原版分享按钮检查好友列表。" : !contactsFound ? "自动分享失败：面板中没有可用好友。请先手动向目标好友分享一次，再重试。" : !identitiesFound ? "自动分享失败：无法核对好友抖音号，账号资料可能不可用。请确认已登录并先手动分享给该好友。" : `自动分享失败：最近分享列表中未找到抖音号 ${missing.join("、")}。请核对账号并先手动向该好友分享一次。`;
@@ -242,14 +247,26 @@
       }, 8e3);
       const poll = window.setInterval(processPanel, 250);
       function identify(contact) {
-        if (contact.douyinId) return Promise.resolve(contact.douyinId);
-        if (!contact.secUid) return Promise.resolve(null);
-        let pending = resolvedIds.get(contact.secUid);
-        if (!pending) {
-          pending = resolveContactId(contact, lookup.signal);
-          resolvedIds.set(contact.secUid, pending);
+        return contact.douyinId ?? (contact.secUid ? verifiedIds.get(contact.secUid) ?? null : null);
+      }
+      function lookupUnknown(contacts) {
+        const pending = [];
+        for (const contact of contacts) {
+          const secUid = contact.secUid;
+          if (!secUid || identify(contact) || requestedIds.has(secUid)) continue;
+          requestedIds.add(secUid);
+          pending.push(resolveContactId(contact, lookup.signal).then((id) => {
+            if (id) verifiedIds.set(secUid, id);
+          }));
         }
-        return pending;
+        return pending.length ? Promise.all(pending) : null;
+      }
+      function exactContact(contacts, id) {
+        const matches = contacts.filter((contact) => identify(contact) === id);
+        if (matches.length !== 1) return void 0;
+        const target = matches[0];
+        if (target.secUid && contacts.some((contact) => contact !== target && contact.secUid === target.secUid)) return void 0;
+        return target;
       }
       function snapshot() {
         initialStatuses.clear();
@@ -282,6 +299,12 @@
       }
       function submittedResult() {
         return { status: "submitted", message: `已提交自动分享（${submitted}/${ids.length} 个账号），请在抖音消息中核对发送结果。` };
+      }
+      function finishWaiting() {
+        finish(rechecking ? {
+          status: "failed",
+          message: `等待分享面板刷新超时：无法核对抖音号 ${ids[next]}，已停止发送（已提交 ${submitted}/${ids.length} 个账号）。`
+        } : submittedResult());
       }
       function cancel() {
         finish(submitted ? submittedResult() : { status: "cancelled", message: "已取消自动分享。" });
@@ -322,33 +345,44 @@
           confirmed += direct ? 1 : ids.length;
           waiting = false;
           window.clearTimeout(timer);
-          timer = window.setTimeout(() => finish(submittedResult()), 8e3);
+          timer = window.setTimeout(finishWaiting, 8e3);
         }
         if (planned && next === (direct ? ids.length : 1)) {
           finish(confirmed === ids.length ? { status: "sent", message: `抖音已确认分享成功：${ids.join("、")}。` } : submittedResult());
           return;
         }
-        const currentPanel = findSharePanel();
-        if (!currentPanel) return;
+        let currentPanel = findSharePanel();
+        if (!currentPanel) {
+          rechecking = direct;
+          return;
+        }
         panel = currentPanel;
         panel.setAttribute(OWNED_ATTRIBUTE, "");
-        if (!planned) {
-          const contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
-          contactsFound = contacts.length > 0;
-          const identities = await Promise.all(contacts.map(identify));
-          if (finished) return;
-          if (signal.aborted || !isCurrentVideo()) {
-            cancel();
-            return;
+        let contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
+        if (!planned || direct) {
+          rechecking = direct;
+          const pending = lookupUnknown(contacts);
+          if (pending) {
+            await pending;
+            if (finished) return;
+            if (signal.aborted || !isCurrentVideo()) {
+              cancel();
+              return;
+            }
+            currentPanel = findSharePanel();
+            if (!currentPanel) return;
+            panel = currentPanel;
+            panel.setAttribute(OWNED_ATTRIBUTE, "");
+            contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
+            if (contacts.some((contact) => contact.secUid && !identify(contact) && !requestedIds.has(contact.secUid))) return;
           }
-          identitiesFound = identities.some(Boolean);
-          const matches = ids.map((id) => {
-            const candidates = contacts.filter((_, index) => identities[index] === id);
-            return candidates.length === 1 ? candidates[0] : void 0;
-          });
+        }
+        if (!planned) {
+          contactsFound = contacts.length > 0;
+          identitiesFound = contacts.some(identify);
+          const matches = ids.map((id) => exactContact(contacts, id));
           missing = ids.filter((_, index) => !matches[index]);
           if (missing.length) return;
-          if (findSharePanel() !== panel || matches.some((contact) => !contact?.element.isConnected)) return;
           planned = matches;
           direct = planned.every((contact) => contact.sendButton !== null);
           if (!direct && planned.some((contact) => contact.sendButton)) {
@@ -364,41 +398,27 @@
             for (const contact of planned) {
               if (!contact.element.matches('[aria-selected="true"],[aria-pressed="true"]')) contact.element.click();
             }
+            contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
+          } else {
+            for (const [index, contact] of planned.entries()) {
+              if (contact.secUid) verifiedIds.set(contact.secUid, ids[index]);
+            }
           }
         }
         if (finished || signal.aborted || !isCurrentVideo()) {
           cancel();
           return;
         }
-        const currentContacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
-        if (!direct && !planned.every((target2) => currentContacts.some(
+        if (!direct && !planned.every((target2) => contacts.some(
           (contact) => contact.key === target2.key && contact.douyinId === target2.douyinId && (contact.douyinId !== null || contact.secUid === target2.secUid)
         ))) {
           finish({ status: "failed", message: "分享面板刷新后无法再次核对已选好友身份，已停止发送。" });
           return;
         }
-        let target = null;
-        if (direct) {
-          const expected = planned?.[next];
-          const candidate = currentContacts.find((contact) => contact.key === expected?.key);
-          if (candidate && (candidate.douyinId === ids[next] || !candidate.douyinId && candidate.secUid === expected?.secUid)) {
-            target = candidate;
-          } else {
-            const identities = await Promise.all(currentContacts.map(identify));
-            if (finished || signal.aborted || !isCurrentVideo()) {
-              cancel();
-              return;
-            }
-            const matches = currentContacts.filter((_, index) => identities[index] === ids[next]);
-            if (findSharePanel() !== panel || matches.length !== 1 || !matches[0].element.isConnected) {
-              finish({ status: "failed", message: "分享面板刷新后无法核对目标好友，已停止发送。" });
-              return;
-            }
-            target = matches[0];
-          }
-        }
-        const send = target?.sendButton ?? panel.querySelector('[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]');
-        if (!send || !send.isConnected || send.matches(":disabled,[aria-disabled='true']")) return;
+        const target = direct ? exactContact(contacts, ids[next]) : void 0;
+        rechecking = direct && !target;
+        const send = direct ? target?.sendButton : panel.querySelector('[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]');
+        if (!send || !send.isConnected || !panel.contains(send) || send.matches(":disabled,[aria-disabled='true']")) return;
         snapshot();
         currentSend = send;
         submitted += direct ? 1 : ids.length;
@@ -407,7 +427,7 @@
         window.clearTimeout(timer);
         timer = window.setTimeout(() => {
           waiting = false;
-          timer = window.setTimeout(() => finish(submittedResult()), 8e3);
+          timer = window.setTimeout(finishWaiting, 8e3);
           processPanel();
         }, 3e3);
         send.click();
