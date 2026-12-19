@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.5.1
+// @version      1.5.2
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示四项计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@main/dist/douyin-four-actions.user.js
@@ -241,6 +241,16 @@
         finish({ status: "failed", message });
       }, 8e3);
       const poll = window.setInterval(processPanel, 250);
+      function identify(contact) {
+        if (contact.douyinId) return Promise.resolve(contact.douyinId);
+        if (!contact.secUid) return Promise.resolve(null);
+        let pending = resolvedIds.get(contact.secUid);
+        if (!pending) {
+          pending = resolveContactId(contact, lookup.signal);
+          resolvedIds.set(contact.secUid, pending);
+        }
+        return pending;
+      }
       function snapshot() {
         initialStatuses.clear();
         for (const element of document.querySelectorAll('[role="status"],[role="alert"]')) initialStatuses.set(element, element.textContent);
@@ -325,16 +335,7 @@
         if (!planned) {
           const contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
           contactsFound = contacts.length > 0;
-          const identities = await Promise.all(contacts.map((contact) => {
-            if (contact.douyinId) return contact.douyinId;
-            if (!contact.secUid) return null;
-            let pending = resolvedIds.get(contact.secUid);
-            if (!pending) {
-              pending = resolveContactId(contact, lookup.signal);
-              resolvedIds.set(contact.secUid, pending);
-            }
-            return pending;
-          }));
+          const identities = await Promise.all(contacts.map(identify));
           if (finished) return;
           if (signal.aborted || !isCurrentVideo()) {
             cancel();
@@ -378,13 +379,23 @@
         }
         let target = null;
         if (direct) {
-          const candidate = currentContacts.find((contact) => contact.key === planned?.[next]?.key);
-          const verified = candidate && (candidate.douyinId === ids[next] || !candidate.douyinId && candidate.secUid === planned[next]?.secUid);
-          if (!candidate || !verified) {
-            finish({ status: "failed", message: "分享面板刷新后无法核对目标好友，已停止发送。" });
-            return;
+          const expected = planned?.[next];
+          const candidate = currentContacts.find((contact) => contact.key === expected?.key);
+          if (candidate && (candidate.douyinId === ids[next] || !candidate.douyinId && candidate.secUid === expected?.secUid)) {
+            target = candidate;
+          } else {
+            const identities = await Promise.all(currentContacts.map(identify));
+            if (finished || signal.aborted || !isCurrentVideo()) {
+              cancel();
+              return;
+            }
+            const matches = currentContacts.filter((_, index) => identities[index] === ids[next]);
+            if (findSharePanel() !== panel || matches.length !== 1 || !matches[0].element.isConnected) {
+              finish({ status: "failed", message: "分享面板刷新后无法核对目标好友，已停止发送。" });
+              return;
+            }
+            target = matches[0];
           }
-          target = candidate;
         }
         const send = target?.sendButton ?? panel.querySelector('[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]');
         if (!send || !send.isConnected || send.matches(":disabled,[aria-disabled='true']")) return;
