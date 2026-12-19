@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { autoShare } from "../scripts/douyin-four-actions/src/auto-share";
+import { resolveShareAccount } from "../scripts/douyin-four-actions/src/share-search";
 
 let controller: AbortController;
 
@@ -9,12 +10,19 @@ beforeEach(() => {
   vi.useFakeTimers();
   document.body.innerHTML = "";
   controller = new AbortController();
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const id = new URL(String(input)).searchParams.get("keyword") ?? "";
+    return new Response(JSON.stringify({ status_code: 0, user_list: [{ user_info: {
+      unique_id: id, sec_uid: `sec_${id}`, uid: `uid_${id}`, nickname: `nick_${id}`,
+    } }] }));
+  }));
 });
 
 afterEach(() => {
   controller.abort();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function searchablePanel(accounts = Array.from({ length: 8 }, (_, index) => `friend_${index}`)) {
@@ -36,7 +44,7 @@ function searchablePanel(accounts = Array.from({ length: 8 }, (_, index) => `fri
     results.replaceChildren();
     for (const id of ids) {
       const row = document.createElement("div");
-      row.innerHTML = '<a href="/user/sec_placeholder"><img alt="同名好友"></a><button>分享</button>';
+      row.innerHTML = `<a href="/user/sec_${id}"><img alt="好友头像"></a><span>好友昵称</span><button data-userid="uid_${id}">分享</button>`;
       row.querySelector("a")!.setAttribute("href", `/user/sec_${id}`);
       row.querySelector("a")!.addEventListener("click", (event) => { event.preventDefault(); openedProfile(); });
       Object.defineProperty(row, "__reactProps$fixture", { configurable: true, value: { user: {
@@ -56,7 +64,8 @@ function searchablePanel(accounts = Array.from({ length: 8 }, (_, index) => `fri
     input.addEventListener("input", () => {
       const query = input.value;
       searched.push(query);
-      window.setTimeout(() => render(renderResult(query)), searchDelay);
+      const match = query.startsWith("nick_") ? query.slice(5) : query;
+      window.setTimeout(() => render(renderResult(match)), searchDelay);
     });
   };
   bindInput(panel.querySelector("input")!);
@@ -85,8 +94,8 @@ describe("native recipient search", () => {
     const result = await pending;
     expect(result.status, result.message).toBe("sent");
     expect(page.sent).toEqual(page.accounts);
-    expect(new Set(page.searched)).toEqual(new Set(page.accounts));
-    expect(request).not.toHaveBeenCalled();
+    expect(new Set(page.searched)).toEqual(new Set(page.accounts.map((id) => `nick_${id}`)));
+    expect(request.mock.calls.map(([input]) => new URL(String(input)).searchParams.get("keyword"))).toEqual(page.accounts);
     expect(page.openedProfile).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -105,20 +114,20 @@ describe("native recipient search", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("only resolves profile identities returned by the current target search", async () => {
-    const page = searchablePanel();
-    page.hideIds();
-    const requested: string[] = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const secUid = new URL(String(input)).searchParams.get("sec_user_id")!;
-      requested.push(secUid);
-      return new Response(JSON.stringify({ status_code: 0, user: { sec_uid: secUid, unique_id: secUid.slice(4) } }));
+  it("resolves a configured Douyin ID to the exact account and nickname", async () => {
+    const resolved = await resolveShareAccount("friend_0", controller.signal);
+    expect(resolved).toEqual({
+      douyinId: "friend_0", secUid: "sec_friend_0", userId: "uid_friend_0", nickname: "nick_friend_0",
     });
-    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect((await pending).status).toBe("sent");
-    expect(requested).toEqual(page.accounts.map((id) => `sec_${id}`));
-    expect(page.openedProfile).not.toHaveBeenCalled();
+    expect(new URL(String(vi.mocked(fetch).mock.calls[0][0])).pathname).toBe("/aweme/v1/web/discover/search/");
+  });
+
+  it("does not resolve a fuzzy or ambiguous user search to an account", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ status_code: 0, user_list: [
+      { user_info: { unique_id: "friend_0", sec_uid: "sec_a", nickname: "A" } },
+      { user_info: { unique_id: "friend_0", sec_uid: "sec_b", nickname: "B" } },
+    ] })));
+    expect(await resolveShareAccount("friend_0", controller.signal)).toBeNull();
   });
 
   it.each(["missing", "duplicate", "nickname"])("does not send if a target search is %s", async (scenario) => {
@@ -129,7 +138,7 @@ describe("native recipient search", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     const result = await pending;
     expect(result.status).toBe("failed");
-    expect(result.message).toContain("friend_3");
+    expect(result.message).toContain(scenario === "missing" || scenario === "duplicate" ? "friend_3" : "未找到");
     expect(page.sent).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -177,14 +186,14 @@ describe("native recipient search", () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect((await pending).status).toBe("sent");
     expect(trackedSetter).not.toHaveBeenCalled();
-    expect(page.searched).toEqual(["friend_0"]);
+    expect(page.searched).toEqual(["nick_friend_0"]);
   });
 
   it.each(["profile conflict", "new identity"])("rejects a %s between preflight and sending", async (scenario) => {
     const page = searchablePanel(["friend_0", "friend_1"]);
     let firstQueries = 0;
     page.panel.querySelector("input")!.addEventListener("input", () => {
-      if (page.panel.querySelector("input")!.value !== "friend_0" || ++firstQueries !== 2) return;
+      if (page.panel.querySelector("input")!.value !== "nick_friend_0" || ++firstQueries !== 2) return;
       window.setTimeout(() => {
         const row = page.results.firstElementChild!;
         row.querySelector("a")!.setAttribute("href", "/user/changed_identity");
@@ -243,20 +252,22 @@ describe("native recipient search", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("does not fetch stale recent profiles while waiting for a slow first search", async () => {
+  it("resolves the configured account before waiting for a slow native search", async () => {
     const page = searchablePanel(["friend_0"]);
     page.hideIds();
     page.setSearchDelay(1500);
     const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
-      status_code: 0, user: { sec_uid: "sec_friend_0", unique_id: "friend_0" },
+      status_code: 0, user_list: [{ user_info: {
+        sec_uid: "sec_friend_0", unique_id: "friend_0", nickname: "nick_friend_0",
+      } }],
     })));
     const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
     await vi.advanceTimersByTimeAsync(1250);
-    expect(request).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(new URL(String(request.mock.calls[0][0])).searchParams.get("keyword")).toBe("friend_0");
     await vi.advanceTimersByTimeAsync(2000);
     expect((await pending).status).toBe("sent");
     expect(request).toHaveBeenCalledTimes(1);
-    expect(new URL(String(request.mock.calls[0][0])).searchParams.get("sec_user_id")).toBe("sec_friend_0");
   });
 
   it("does not extend the deadline indefinitely when the native input keeps being replaced", async () => {

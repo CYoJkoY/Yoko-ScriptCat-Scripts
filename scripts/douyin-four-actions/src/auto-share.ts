@@ -1,12 +1,12 @@
 import { findRecentContacts, hasSharedLabel, resolveContactId, type RecentContact } from "./recent-share";
 import { findSharePanel, openSharePanel, PANEL_SELECTOR } from "./share-panel";
 import { ShareListCursor } from "./share-list";
-import { findShareSearch, ShareContactSearch } from "./share-search";
+import { findShareSearch, resolveShareAccount, ShareContactSearch, type ShareAccount } from "./share-search";
 
 const PENDING_CLASS = "yoko-douyin-background-share";
 const OWNED_ATTRIBUTE = "data-yoko-background-share";
 const POLL_INTERVAL_MS = 250;
-const SEND_ACK_TIMEOUT_MS = 600;
+const SEND_ACK_TIMEOUT_MS = 250;
 const LIST_PATIENCE_MS = 45_000;
 
 export interface ShareResult {
@@ -56,6 +56,7 @@ export function autoShare(
     const verifiedIds = new Map<string, string>();
     const confirmedIds = new Set<string>();
     const requestedIds = new Set<string>();
+    const resolvedAccounts = new Map<string, ShareAccount>();
     const initialStatuses = new Map<HTMLElement, string | null>();
     const discovered = new Map<string, RecentContact>();
     const ambiguous = new Set<string>();
@@ -84,6 +85,26 @@ export function autoShare(
     let searchingList = false;
     let lastSignature = "";
     let waitLimit = 8000;
+
+    function account(id: string): ShareAccount | undefined {
+      return resolvedAccounts.get(id);
+    }
+
+    function matchesTarget(contact: RecentContact, id: string): boolean {
+      const target = account(id);
+      if (!target) return contact.douyinId === id
+        || Boolean(contact.secUid && verifiedIds.get(contact.secUid) === id);
+      if (contact.identityConflict) return false;
+      const stableFields = [
+        [target.userId, contact.userId],
+        [target.secUid, contact.secUid],
+        [target.douyinId, contact.douyinId],
+      ] as const;
+      const presentFields = stableFields.filter(([expected, actual]) => expected && actual);
+      if (presentFields.some(([expected, actual]) => expected !== actual)) return false;
+      if (presentFields.length) return true;
+      return Boolean(contact.nickname) && contact.nickname === target.nickname;
+    }
     const observer = new MutationObserver(processPanel);
     let timer = window.setTimeout(finishWaiting, waitLimit);
     const poll = window.setInterval(processPanel, POLL_INTERVAL_MS);
@@ -112,7 +133,12 @@ export function autoShare(
     }
 
     function identify(contact: RecentContact): string | null {
-      return contact.douyinId ?? (contact.secUid ? verifiedIds.get(contact.secUid) ?? null : null);
+      if (contact.douyinId) return contact.douyinId;
+      const secId = contact.secUid ? verifiedIds.get(contact.secUid) ?? null : null;
+      if (secId) return secId;
+      return [...resolvedAccounts.keys()].filter((id) => matchesTarget(contact, id)).length === 1
+        ? [...resolvedAccounts.keys()].find((id) => matchesTarget(contact, id)) ?? null
+        : null;
     }
 
     function confirmAccount(id: string): void {
@@ -138,11 +164,15 @@ export function autoShare(
     }
 
     function exactContact(contacts: readonly RecentContact[], id: string): RecentContact | undefined {
-      const matches = contacts.filter((contact) => identify(contact) === id);
+      const matches = contacts.filter((contact) => matchesTarget(contact, id));
       if (matches.length !== 1) return undefined;
       const target = matches[0];
-      if (target.secUid && verifiedIds.has(target.secUid) && verifiedIds.get(target.secUid) !== id) return undefined;
+      const resolved = account(id);
+      if (target.secUid && resolved?.secUid && target.secUid !== resolved.secUid) return undefined;
+      if (target.userId && resolved?.userId && target.userId !== resolved.userId) return undefined;
+      if (target.douyinId && target.douyinId !== id) return undefined;
       if (target.secUid && contacts.some((contact) => contact !== target && contact.secUid === target.secUid)) return undefined;
+      if (target.userId && contacts.some((contact) => contact !== target && contact.userId === target.userId)) return undefined;
       return target;
     }
 
@@ -264,7 +294,19 @@ export function autoShare(
           searchStage = stage;
           armDeadline();
         }
-        const state = search.prepare(panel, id);
+        if (!account(id)) {
+          if (!rechecking && missing.includes(id)) {
+            const resolved = await resolveShareAccount(id, lookup.signal);
+            if (finished) return;
+            if (signal.aborted || !isCurrentVideo()) { cancel(); return; }
+            if (resolved) resolvedAccounts.set(id, resolved);
+            else {
+              finish({ status: "failed", message: `自动分享失败：无法在抖音搜索中唯一定位抖音号 ${id}，请核对账号后重试，未发送给任何账号。` });
+              return;
+            }
+          } else return;
+        }
+        const state = search.prepare(panel, account(id)!.nickname);
         if (state !== "ready") return;
       }
       let contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
@@ -284,7 +326,10 @@ export function autoShare(
           if (!currentPanel) return;
           panel = currentPanel;
           panel.setAttribute(OWNED_ATTRIBUTE, "");
-          if (searchMode && search.prepare(panel, ids[planned ? next : searchIndex]) !== "ready") return;
+          if (searchMode) {
+            const target = account(ids[planned ? next : searchIndex]);
+            if (!target || search.prepare(panel, target.nickname) !== "ready") return;
+          }
           contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
           if (contacts.some((contact) => contact.secUid && !identify(contact) && !requestedIds.has(contact.secUid))) return;
         }
@@ -296,7 +341,7 @@ export function autoShare(
           const id = ids[searchIndex];
           const match = exactContact(contacts, id);
           if (!match?.sendButton) return;
-          if ([...discovered.values()].some((contact) => contact.key === match.key)) {
+          if ([...discovered.values()].some((contact) => contact.key === match.key || (match.userId && contact.userId === match.userId))) {
             finish({ status: "failed", message: `搜索结果的账号身份冲突，无法核对抖音号 ${id}，未发送给任何账号。` });
             return;
           }
@@ -372,6 +417,10 @@ export function autoShare(
       rechecking = direct && !target;
       if (rechecking) { if (!searchMode) cursor.advance(panel, next); return; }
       if (searchMode && target?.key !== planned[next].key) {
+        finish({ status: "failed", message: `搜索结果身份发生变化，无法核对抖音号 ${ids[next]}，已停止发送（已提交 ${submitted}/${ids.length} 个账号）。` });
+        return;
+      }
+      if (searchMode && (!target || !exactContact(contacts, ids[next]))) {
         finish({ status: "failed", message: `搜索结果身份发生变化，无法核对抖音号 ${ids[next]}，已停止发送（已提交 ${submitted}/${ids.length} 个账号）。` });
         return;
       }

@@ -558,7 +558,10 @@ describe("current native share layout", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
       status_code: 0, user: { sec_uid: "someone_else", unique_id: "first_88" },
     }), { status: 200 }));
-    const contact = { key: "sec_0", douyinId: null, secUid: "sec_0", element: document.createElement("div"), sendButton: null };
+    const contact = {
+      key: "sec_0", douyinId: null, nickname: "", secUid: "sec_0",
+      element: document.createElement("div"), sendButton: null, userId: null,
+    };
     expect(await resolveContactId(contact, controller.signal)).toBeNull();
   });
 
