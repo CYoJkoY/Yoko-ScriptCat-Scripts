@@ -66,21 +66,34 @@ function contactIdentity(row: HTMLElement): UserIdentity {
     const properties = element as unknown as Record<string, unknown>;
     const propsKey = Object.getOwnPropertyNames(element).find((key) => key.startsWith("__reactProps$"));
     const direct = propsKey ? identityFromProps(properties[propsKey]) : null;
-    if (direct) return { douyinId: contactDouyinId(row) ?? direct.douyinId, secUid: direct.secUid };
+    if (direct) return checkedIdentity(row, direct, secUid);
     const fiberKey = Object.getOwnPropertyNames(element).find((key) => key.startsWith("__reactFiber$"));
     let fiber = fiberKey ? properties[fiberKey] as Record<string, unknown> | null : null;
     for (let depth = 0; fiber && depth < 12; depth++, fiber = fiber["return"] as Record<string, unknown> | null) {
       if (fiber["stateNode"] instanceof Element && !row.contains(fiber["stateNode"])) break;
       const identity = identityFromProps(fiber["memoizedProps"]);
-      if (identity) return { douyinId: contactDouyinId(row) ?? identity.douyinId, secUid: identity.secUid };
+      if (identity) return checkedIdentity(row, identity, secUid);
     }
   }
   return { douyinId: contactDouyinId(row), secUid };
 }
 
+function checkedIdentity(row: HTMLElement, identity: UserIdentity, profileSecUid: string | null): UserIdentity {
+  const explicit = contactDouyinId(row);
+  if ((explicit && identity.douyinId && explicit !== identity.douyinId)
+    || (profileSecUid && identity.secUid && profileSecUid !== identity.secUid)) {
+    return { douyinId: null, secUid: null };
+  }
+  return { douyinId: explicit ?? identity.douyinId, secUid: identity.secUid };
+}
+
+export function hasSharedLabel(element: HTMLElement | null): boolean {
+  return /^(已分享|已发送|捎句话)$/.test(element?.textContent?.trim() ?? "");
+}
+
 function rowSend(row: HTMLElement): HTMLElement | null {
   return [...row.querySelectorAll<HTMLElement>('button,[role="button"],div,span')].find((element) =>
-    /^(分享|发送)$/.test(element.textContent?.trim() ?? "") && (element.matches('button,[role="button"]') || !element.children.length),
+    /^(分享|发送|已分享|已发送|捎句话)$/.test(element.textContent?.trim() ?? "") && (element.matches('button,[role="button"]') || !element.children.length),
   ) ?? null;
 }
 

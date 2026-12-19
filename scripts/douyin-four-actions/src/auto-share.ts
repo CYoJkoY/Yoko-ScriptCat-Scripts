@@ -1,6 +1,7 @@
-import { findRecentContacts, resolveContactId, type RecentContact } from "./recent-share";
+import { findRecentContacts, hasSharedLabel, resolveContactId, type RecentContact } from "./recent-share";
 import { findSharePanel, openSharePanel, PANEL_SELECTOR } from "./share-panel";
 import { ShareListCursor } from "./share-list";
+import { findShareSearch, ShareContactSearch } from "./share-search";
 
 const PENDING_CLASS = "yoko-douyin-background-share";
 const OWNED_ATTRIBUTE = "data-yoko-background-share";
@@ -53,11 +54,16 @@ export function autoShare(
   return new Promise((resolve) => {
     const lookup = new AbortController();
     const verifiedIds = new Map<string, string>();
+    const confirmedIds = new Set<string>();
     const requestedIds = new Set<string>();
     const initialStatuses = new Map<HTMLElement, string | null>();
     const discovered = new Map<string, RecentContact>();
     const ambiguous = new Set<string>();
     const cursor = new ShareListCursor();
+    const search = new ShareContactSearch();
+    let searchMode = false;
+    let searchIndex = 0;
+    let searchStage = "";
     let panel: HTMLElement | null = null;
     let finished = false;
     let processing = false;
@@ -83,6 +89,10 @@ export function autoShare(
     const poll = window.setInterval(processPanel, POLL_INTERVAL_MS);
 
     function initialFailure(): ShareResult {
+      if (searchMode) return {
+        status: "failed",
+        message: `自动分享失败：原生分享面板搜索抖音号 ${ids[searchIndex]} 后，未找到身份唯一且可分享的好友。请核对抖音号及私信权限，未发送给任何账号。`,
+      };
       const message = !panel ? "自动分享失败：原生分享面板未打开。请先悬停原版分享按钮，确认已登录且能看到好友。"
         : !contactsFound ? "自动分享失败：面板中没有可用好友。请先手动向目标好友分享一次，再重试。"
             : !identitiesFound ? "自动分享失败：无法核对好友抖音号，账号资料可能不可用。请确认已登录并先手动分享给该好友。"
@@ -105,7 +115,16 @@ export function autoShare(
       return contact.douyinId ?? (contact.secUid ? verifiedIds.get(contact.secUid) ?? null : null);
     }
 
+    function confirmAccount(id: string): void {
+      if (confirmedIds.has(id)) return;
+      confirmedIds.add(id);
+      confirmed++;
+    }
+
     function lookupUnknown(contacts: readonly RecentContact[]): Promise<void[]> | null {
+      if (!searchMode && contacts.length !== 1) return null;
+      if (searchMode && exactContact(contacts, ids[planned ? next : searchIndex])) return null;
+      if (searchMode && (!panel || !search.hasFreshResults(panel))) return null;
       const pending = [];
       for (const contact of contacts) {
         const secUid = contact.secUid;
@@ -122,6 +141,7 @@ export function autoShare(
       const matches = contacts.filter((contact) => identify(contact) === id);
       if (matches.length !== 1) return undefined;
       const target = matches[0];
+      if (target.secUid && verifiedIds.has(target.secUid) && verifiedIds.get(target.secUid) !== id) return undefined;
       if (target.secUid && contacts.some((contact) => contact !== target && contact.secUid === target.secUid)) return undefined;
       return target;
     }
@@ -185,7 +205,12 @@ export function autoShare(
         .map((element) => element.textContent ?? "");
       if (feedback.some((text) => /发送失败|分享失败/.test(text))) return "failure";
       if (feedback.some((text) => /发送成功|分享成功|已发送/.test(text))) return "success";
-      if (direct && /^(已分享|已发送)$/.test(currentSend?.textContent?.trim() ?? "")) return "success";
+      if (direct && hasSharedLabel(currentSend)) return "success";
+      if (direct && waiting) {
+        const livePanel = findSharePanel();
+        const liveContact = livePanel ? exactContact(findRecentContacts(livePanel, Number.MAX_SAFE_INTEGER), ids[next - 1]) : undefined;
+        if (liveContact?.key === planned?.[next - 1]?.key && hasSharedLabel(liveContact?.sendButton ?? null)) return "success";
+      }
       return null;
     }
     async function advance(): Promise<void> {
@@ -198,7 +223,8 @@ export function autoShare(
           return;
         }
         if (!feedback) return;
-        confirmed += direct ? 1 : ids.length;
+        if (direct) confirmAccount(ids[next - 1]);
+        else ids.forEach(confirmAccount);
         waiting = false;
         armDeadline();
       }
@@ -226,11 +252,26 @@ export function autoShare(
       if (!currentPanel) { rechecking = direct; return; }
       panel = currentPanel;
       panel.setAttribute(OWNED_ATTRIBUTE, "");
+      if (direct && next > 0 && !confirmedIds.has(ids[next - 1])) {
+        const previous = exactContact(findRecentContacts(panel, Number.MAX_SAFE_INTEGER), ids[next - 1]);
+        if (previous?.key === planned?.[next - 1]?.key && hasSharedLabel(previous?.sendButton ?? null)) confirmAccount(ids[next - 1]);
+      }
+      searchMode ||= Boolean(findShareSearch(panel));
+      if (searchMode) {
+        const id = ids[planned ? next : searchIndex];
+        const stage = `${planned ? "send" : "verify"}:${id}`;
+        if (stage !== searchStage) {
+          searchStage = stage;
+          armDeadline();
+        }
+        const state = search.prepare(panel, id);
+        if (state !== "ready") return;
+      }
       let contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
       const signature = contactSignature(contacts);
       if (signature !== lastSignature) {
         lastSignature = signature;
-        if (planned && rechecking) armDeadline();
+        if (planned && rechecking && !searchMode) armDeadline();
       }
       if (!planned || (direct && !exactContact(contacts, ids[next]))) {
         rechecking = direct;
@@ -243,6 +284,7 @@ export function autoShare(
           if (!currentPanel) return;
           panel = currentPanel;
           panel.setAttribute(OWNED_ATTRIBUTE, "");
+          if (searchMode && search.prepare(panel, ids[planned ? next : searchIndex]) !== "ready") return;
           contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
           if (contacts.some((contact) => contact.secUid && !identify(contact) && !requestedIds.has(contact.secUid))) return;
         }
@@ -250,6 +292,23 @@ export function autoShare(
       if (!planned) {
         contactsFound ||= contacts.length > 0;
         identitiesFound ||= contacts.some(identify);
+        if (searchMode) {
+          const id = ids[searchIndex];
+          const match = exactContact(contacts, id);
+          if (!match?.sendButton) return;
+          if ([...discovered.values()].some((contact) => contact.key === match.key)) {
+            finish({ status: "failed", message: `搜索结果的账号身份冲突，无法核对抖音号 ${id}，未发送给任何账号。` });
+            return;
+          }
+          discovered.set(id, match);
+          if (match.secUid) verifiedIds.set(match.secUid, id);
+          searchIndex++;
+          if (searchIndex === ids.length) {
+            planned = ids.map((account) => discovered.get(account)!);
+            direct = true;
+          }
+          return;
+        }
         const visibleMatches = ids.map((id) => exactContact(contacts, id));
         for (const [index, id] of ids.entries()) {
           const match = visibleMatches[index];
@@ -311,9 +370,19 @@ export function autoShare(
       }
       const target = direct ? exactContact(contacts, ids[next]) : undefined;
       rechecking = direct && !target;
-      if (rechecking) { cursor.advance(panel, next); return; }
+      if (rechecking) { if (!searchMode) cursor.advance(panel, next); return; }
+      if (searchMode && target?.key !== planned[next].key) {
+        finish({ status: "failed", message: `搜索结果身份发生变化，无法核对抖音号 ${ids[next]}，已停止发送（已提交 ${submitted}/${ids.length} 个账号）。` });
+        return;
+      }
       const send = direct ? target?.sendButton : panel.querySelector<HTMLElement>('[data-e2e="share-friend-send"],.xu0OjnsQ,[data-e2e="share-send"]');
       if (!send || !send.isConnected || !panel.contains(send) || send.matches(":disabled,[aria-disabled='true']")) return;
+      if (direct && hasSharedLabel(send)) {
+        confirmAccount(ids[next]);
+        next++;
+        armDeadline();
+        return;
+      }
       snapshot();
       currentSend = send;
       submitted += direct ? 1 : ids.length;

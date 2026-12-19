@@ -1,0 +1,287 @@
+// @vitest-environment jsdom
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { autoShare } from "../scripts/douyin-four-actions/src/auto-share";
+
+let controller: AbortController;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  document.body.innerHTML = "";
+  controller = new AbortController();
+});
+
+afterEach(() => {
+  controller.abort();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+function searchablePanel(accounts = Array.from({ length: 8 }, (_, index) => `friend_${index}`)) {
+  const share = document.createElement("button");
+  share.dataset["e2e"] = "video-player-share";
+  document.body.append(share);
+  const panel = document.createElement("div");
+  panel.dataset["e2e"] = "video-share-container";
+  panel.innerHTML = '<span>分享给朋友</span><input placeholder="搜索"><div class="results"></div>';
+  const results = panel.querySelector<HTMLElement>(".results")!;
+  const sent: string[] = [];
+  const searched: string[] = [];
+  const openedProfile = vi.fn();
+  const onSend = vi.fn();
+  let searchDelay = 100;
+  let renderResult = (query: string): string[] => accounts.includes(query) ? [query] : [];
+  let exposeId = true;
+  const render = (ids: string[]): void => {
+    results.replaceChildren();
+    for (const id of ids) {
+      const row = document.createElement("div");
+      row.innerHTML = '<a href="/user/sec_placeholder"><img alt="同名好友"></a><button>分享</button>';
+      row.querySelector("a")!.setAttribute("href", `/user/sec_${id}`);
+      row.querySelector("a")!.addEventListener("click", (event) => { event.preventDefault(); openedProfile(); });
+      Object.defineProperty(row, "__reactProps$fixture", { configurable: true, value: { user: {
+        sec_uid: `sec_${id}`, ...(exposeId ? { unique_id: id } : {}),
+      } } });
+      const send = row.querySelector("button")!;
+      if (sent.includes(id)) send.textContent = "捎句话";
+      send.addEventListener("click", () => {
+        sent.push(id);
+        render(ids);
+        onSend(id);
+      });
+      results.append(row);
+    }
+  };
+  const bindInput = (input: HTMLInputElement): void => {
+    input.addEventListener("input", () => {
+      const query = input.value;
+      searched.push(query);
+      window.setTimeout(() => render(renderResult(query)), searchDelay);
+    });
+  };
+  bindInput(panel.querySelector("input")!);
+  render(["unrelated_0", "unrelated_1", "unrelated_2"]);
+  share.addEventListener("mouseover", () => document.body.append(panel));
+  return {
+    share, panel, results, sent, searched, openedProfile, onSend, accounts, render,
+    replaceInput(): void {
+      const input = document.createElement("input");
+      input.placeholder = "搜索";
+      panel.querySelector("input")!.replaceWith(input);
+      bindInput(input);
+    },
+    setSearchDelay(value: number): void { searchDelay = value; },
+    setResults(value: (query: string) => string[]): void { renderResult = value; },
+    hideIds(): void { exposeId = false; render(["unrelated_0", "unrelated_1", "unrelated_2"]); },
+  };
+}
+
+describe("native recipient search", () => {
+  it("searches exact configured IDs past the three recent contacts, without opening profiles or fetching unrelated users", async () => {
+    const page = searchablePanel();
+    const request = vi.spyOn(globalThis, "fetch");
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    const result = await pending;
+    expect(result.status, result.message).toBe("sent");
+    expect(page.sent).toEqual(page.accounts);
+    expect(new Set(page.searched)).toEqual(new Set(page.accounts));
+    expect(request).not.toHaveBeenCalled();
+    expect(page.openedProfile).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reapplies the target query after the third send closes the panel and the fourth replaces the input", async () => {
+    const page = searchablePanel();
+    page.onSend.mockImplementation(() => {
+      if (page.sent.length === 3) { page.panel.remove(); page.replaceInput(); }
+      if (page.sent.length === 4) page.replaceInput();
+    });
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    const result = await pending;
+    expect(result.status, result.message).toBe("sent");
+    expect(page.sent).toEqual(page.accounts);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("only resolves profile identities returned by the current target search", async () => {
+    const page = searchablePanel();
+    page.hideIds();
+    const requested: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const secUid = new URL(String(input)).searchParams.get("sec_user_id")!;
+      requested.push(secUid);
+      return new Response(JSON.stringify({ status_code: 0, user: { sec_uid: secUid, unique_id: secUid.slice(4) } }));
+    });
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((await pending).status).toBe("sent");
+    expect(requested).toEqual(page.accounts.map((id) => `sec_${id}`));
+    expect(page.openedProfile).not.toHaveBeenCalled();
+  });
+
+  it.each(["missing", "duplicate", "nickname"])("does not send if a target search is %s", async (scenario) => {
+    const page = searchablePanel();
+    page.setResults((query) => query !== "friend_3" ? [query]
+      : scenario === "duplicate" ? [query, query] : scenario === "nickname" ? ["different_99"] : []);
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const result = await pending;
+    expect(result.status).toBe("failed");
+    expect(result.message).toContain("friend_3");
+    expect(page.sent).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("waits for delayed search results and never sends a stale result for another query", async () => {
+    const page = searchablePanel();
+    page.setSearchDelay(1200);
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect((await pending).status).toBe("sent");
+    expect(page.sent).toEqual(page.accounts);
+  });
+
+  it("stops after three sends when cancelled and ignores subsequent search results", async () => {
+    const page = searchablePanel();
+    page.onSend.mockImplementation(() => { if (page.sent.length === 3) controller.abort(); });
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    const result = await pending;
+    expect(result.status).toBe("submitted");
+    expect(result.message).toContain("3/8");
+    expect(page.sent).toEqual(page.accounts.slice(0, 3));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not fetch every unknown recent contact when the panel has no search field", async () => {
+    const page = searchablePanel();
+    page.hideIds();
+    page.panel.querySelector("input")!.remove();
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(8000);
+    expect((await pending).status).toBe("failed");
+    expect(request).not.toHaveBeenCalled();
+    expect(page.sent).toEqual([]);
+  });
+
+  it("uses the native input setter without marking a React-controlled value as already handled", async () => {
+    const page = searchablePanel(["friend_0"]);
+    const input = page.panel.querySelector("input")!;
+    const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!;
+    const trackedSetter = vi.fn((value: string) => native.set!.call(input, value));
+    Object.defineProperty(input, "value", { get: () => native.get!.call(input), set: trackedSetter });
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect((await pending).status).toBe("sent");
+    expect(trackedSetter).not.toHaveBeenCalled();
+    expect(page.searched).toEqual(["friend_0"]);
+  });
+
+  it.each(["profile conflict", "new identity"])("rejects a %s between preflight and sending", async (scenario) => {
+    const page = searchablePanel(["friend_0", "friend_1"]);
+    let firstQueries = 0;
+    page.panel.querySelector("input")!.addEventListener("input", () => {
+      if (page.panel.querySelector("input")!.value !== "friend_0" || ++firstQueries !== 2) return;
+      window.setTimeout(() => {
+        const row = page.results.firstElementChild!;
+        row.querySelector("a")!.setAttribute("href", "/user/changed_identity");
+        if (scenario === "new identity") Object.defineProperty(row, "__reactProps$fixture", {
+          value: { user: { sec_uid: "changed_identity", unique_id: "friend_0" } },
+        });
+      }, 150);
+    });
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const result = await pending;
+    expect(result.status).toBe("failed");
+    expect(result.message).toContain("friend_0");
+    expect(page.sent).toEqual([]);
+  });
+
+  it("does not send another message to a row that already says 捎句话", async () => {
+    const page = searchablePanel(["friend_0", "friend_1"]);
+    page.sent.push("friend_0");
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await pending).status).toBe("sent");
+    expect(page.sent).toEqual(["friend_0", "friend_1"]);
+    expect(page.onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps three submissions when the fourth search no longer matches after preflight", async () => {
+    const page = searchablePanel();
+    page.onSend.mockImplementation(() => {
+      if (page.sent.length === 3) page.setResults((query) => query === "friend_3" ? ["different_99"] : [query]);
+    });
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const result = await pending;
+    expect(result.status).toBe("failed");
+    expect(result.message).toContain("friend_3");
+    expect(result.message).toContain("3/8");
+    expect(page.sent).toEqual(page.accounts.slice(0, 3));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cancels outstanding profile requests from a searched target", async () => {
+    const page = searchablePanel(["friend_0"]);
+    page.hideIds();
+    let resolveRequest!: (response: Response) => void;
+    const request = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise((resolve) => { resolveRequest = resolve; }));
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(request).toHaveBeenCalledTimes(1);
+    controller.abort();
+    expect((await pending).status).toBe("cancelled");
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    resolveRequest(new Response(JSON.stringify({ status_code: 0, user: { sec_uid: "sec_friend_0", unique_id: "friend_0" } })));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(page.sent).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not fetch stale recent profiles while waiting for a slow first search", async () => {
+    const page = searchablePanel(["friend_0"]);
+    page.hideIds();
+    page.setSearchDelay(1500);
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      status_code: 0, user: { sec_uid: "sec_friend_0", unique_id: "friend_0" },
+    })));
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(1250);
+    expect(request).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect((await pending).status).toBe("sent");
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(new URL(String(request.mock.calls[0][0])).searchParams.get("sec_user_id")).toBe("sec_friend_0");
+  });
+
+  it("does not extend the deadline indefinitely when the native input keeps being replaced", async () => {
+    const page = searchablePanel(["missing_99"]);
+    page.setResults(() => []);
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await vi.advanceTimersByTimeAsync(8000);
+      page.replaceInput();
+    }
+    await vi.advanceTimersByTimeAsync(6000);
+    expect((await pending).status).toBe("failed");
+    expect(page.sent).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("can verify an exact existing row when filtering keeps the same DOM nodes", async () => {
+    const page = searchablePanel(["friend_0"]);
+    page.render(["friend_0"]);
+    const input = document.createElement("input");
+    input.placeholder = "搜索";
+    page.panel.querySelector("input")!.replaceWith(input);
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect((await pending).status).toBe("sent");
+    expect(page.sent).toEqual(["friend_0"]);
+  });
+});
