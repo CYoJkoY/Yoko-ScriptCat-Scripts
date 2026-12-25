@@ -238,11 +238,9 @@ export const DESKTOP_CSS = `
       height: 80px !important;
     }
     /* 站点还让 main.list 的 8px sticky 伪元素停在原搜索条下沿；搜索条隐藏后
-       它会在 138px 处横切信息流并截获点击。保留其占位，取消吸顶与绘制。 */
+       保留其占位，但不再让它停在 138px 处。 */
     #page-bbs-community.heybox-up-desktop main.list::before {
       position: static !important;
-      background: transparent !important;
-      pointer-events: none !important;
     }
     #page-bbs-community.heybox-up-desktop .content {
       display: grid !important;
