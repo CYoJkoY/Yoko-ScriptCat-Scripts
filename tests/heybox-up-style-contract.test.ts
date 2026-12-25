@@ -337,6 +337,46 @@ describe("HeyBox redundant rail and article-page layout contract", () => {
   });
 });
 
+describe("community homepage surface contract", () => {
+  it("hides only the navigation download group on the community route", () => {
+    const downloads = themeRules.find((rule) =>
+      rule.selector.includes(":has(#page-bbs-community)")
+      && rule.selector.includes(".nav-actions > .nav-downloads")
+    );
+    expect(downloads?.style.getPropertyValue("display")).toBe("none");
+    expect(downloads?.style.getPropertyPriority("display")).toBe("important");
+    expect(downloads?.selector).not.toContain("#page-bbs-link");
+    expect(downloads?.selector).not.toContain("#page-bbs-search");
+  });
+
+  it("leaves the page background visible around the feed cards", () => {
+    const outerSurface = themeRules.find((rule) =>
+      rule.selector.includes("#page-bbs-community main.list")
+      && rule.selector.includes(":is(.hb-bbs-home, .bbs-home__content-list)")
+    );
+    expect(outerSurface?.style.getPropertyValue("background-color")).toBe("transparent");
+    expect(outerSurface?.style.getPropertyPriority("background-color")).toBe("important");
+
+    const card = themeRules.find((rule) => rule.selector === "#page-bbs-community .bbs-home__content-item");
+    expect(card?.style.getPropertyValue("background-color")).toBe("var(--heybox-up-surface)");
+    expect(card?.style.getPropertyValue("border-radius")).toBe("var(--heybox-up-radius-card)");
+
+    const edgeBars = themeRules.find((rule) =>
+      rule.selector.includes("#page-bbs-community main.list::before")
+      && rule.selector.includes("#page-bbs-community main.list::after")
+    );
+    expect(edgeBars?.style.getPropertyValue("background-color")).toBe("transparent");
+    expect(edgeBars?.style.getPropertyPriority("background-color")).toBe("important");
+
+    const edgeInteraction = themeRules.find((rule) =>
+      rule.selector.includes("#page-bbs-community main.list::before")
+      && rule.selector.includes("#page-bbs-community main.list::after")
+      && rule.style.getPropertyValue("pointer-events") === "none"
+    );
+    expect(edgeInteraction).toBeDefined();
+  });
+});
+
 describe("immersive reader centering contract", () => {
   it("docks the history column at the viewport edge and keeps the article within the available row", () => {
     const rules = collectRules(readerCss);

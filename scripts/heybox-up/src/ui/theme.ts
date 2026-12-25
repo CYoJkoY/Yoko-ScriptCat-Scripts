@@ -1167,6 +1167,7 @@ export const THEME_CSS = `
     }
   }
   /* 社区首页：移除热门社区/二维码右栏，信息流量成一条阅读栏，宽度够放两张图也不拉长正文行。 */
+  :root.heybox-up-theme:has(#page-bbs-community) .nav .nav-actions > .nav-downloads,
   #page-bbs-community .cpt-right-side.right {
     display: none !important;
   }
@@ -1208,6 +1209,15 @@ export const THEME_CSS = `
     max-width: none !important;
     flex: 1 1 auto !important;
     min-width: 0;
+  }
+  :root.heybox-up-theme #page-bbs-community main.list :is(.hb-bbs-home, .bbs-home__content-list),
+  #page-bbs-community main.list::before,
+  #page-bbs-community main.list::after {
+    background-color: transparent !important;
+  }
+  #page-bbs-community main.list::before,
+  #page-bbs-community main.list::after {
+    pointer-events: none !important;
   }
   /* 卡片化：帖子之间留间隙与细边，滚动时条目边界一眼可辨。 */
   #page-bbs-community .bbs-home__content-list {
@@ -1528,16 +1538,16 @@ export const THEME_CSS = `
   :root.heybox-up-theme #page-user-profile .name-box .detail-info .sub-info {
     color: var(--heybox-up-text-2) !important;
   }
-  /* 站点用伪元素画页面底色与帖子分隔条，颜色不随变量走，需单独覆盖。 */
+  /* 站点用伪元素画页面底色，颜色不随变量走，需单独覆盖。 */
   :root.heybox-up-theme[data-heybox-up-dark="true"] {
     background-color: var(--heybox-up-bg) !important;
   }
-  :root.heybox-up-theme[data-heybox-up-dark="true"] :is(#app > main > section, #page-bbs-community .hb-bbs-home__feed-splitline, #page-bbs-community .hb-bbs-home__splitline)::before,
-  :root.heybox-up-theme[data-heybox-up-dark="true"] :is(#app > main > section, #page-bbs-community .hb-bbs-home__feed-splitline, #page-bbs-community .hb-bbs-home__splitline)::after {
+  :root.heybox-up-theme[data-heybox-up-dark="true"] #app > main > section::before,
+  :root.heybox-up-theme[data-heybox-up-dark="true"] #app > main > section::after {
     background-color: var(--heybox-up-bg) !important;
   }
-  :root.heybox-up-theme[data-heybox-up-dark="true"] :is(#page-bbs-community main.list, #page-bbs-link main.list)::before,
-  :root.heybox-up-theme[data-heybox-up-dark="true"] :is(#page-bbs-community main.list, #page-bbs-link main.list)::after {
+  :root.heybox-up-theme[data-heybox-up-dark="true"] #page-bbs-link main.list::before,
+  :root.heybox-up-theme[data-heybox-up-dark="true"] #page-bbs-link main.list::after {
     background-color: var(--heybox-up-surface) !important;
   }
   :root.heybox-up-theme[data-heybox-up-dark="true"] .hb-cpt__moment-list-content::after {
