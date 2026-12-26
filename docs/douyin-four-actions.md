@@ -46,4 +46,4 @@
 
 脚本的 `@updateURL` 与 `@downloadURL` 都指向 `release` 分支根目录的产物，由 CI 在 `main` 变更后自动重建并推送；ScriptCat 因此能自动获取新版本。国内网络可用 `https://ghfast.top/https://raw.githubusercontent.com/CYoJkoY/Yoko-ScriptCat-Scripts/release/douyin-four-actions.user.js` 加速下载。
 
-切换视频时，脚本会重新识别当前活动视频的操作栏并放置按钮。
+在同一页面内切换视频时，四连状态按视频分别记录。返回已完成四连的视频，按钮会重新亮起，不会再次发送分享或弹出成功提示。刷新页面后记录清空。
