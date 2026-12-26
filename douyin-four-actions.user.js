@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.6.2
+// @version      1.7.0
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示点赞、收藏、分享计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
@@ -269,6 +269,16 @@
       (element) => /^(分享|发送|已分享|已发送|捎句话)$/.test(element.textContent?.trim() ?? "") && (element.matches('button,[role="button"]') || !element.children.length)
     ) ?? null;
   }
+  function readContact(element) {
+    if (element.closest("[data-yoko-recent-friends]")) return;
+    if (!element.querySelector("img,[class*='avatar'],[class*='Avatar']") || element.querySelectorAll("img").length > 1) return;
+    const label = contactLabel(element);
+    const identity = contactIdentity(element);
+    const userId = contactUserId(element);
+    const key = identity.secUid ?? identity.douyinId ?? userId ?? label;
+    if (!key || SKIP_LABEL.test(label)) return;
+    return { key, ...identity, element, nickname: contactNickname(element), sendButton: rowSend(element), userId };
+  }
   function findRecentContacts(root, limit = 6) {
     const contacts = [];
     const sharePanel = root instanceof Document ? findSharePanel() : root;
@@ -287,22 +297,8 @@
       if (![...candidates].some((row) => row.contains(control))) candidates.add(control);
     }
     for (const element of candidates) {
-      if (element.closest("[data-yoko-recent-friends]")) continue;
-      const hasAvatar = element.querySelector("img,[class*='avatar'],[class*='Avatar']") !== null;
-      if (!hasAvatar || element.querySelectorAll("img").length > 1) continue;
-      const label = contactLabel(element);
-      const identity = contactIdentity(element);
-      const userId = contactUserId(element);
-      const key = identity.secUid ?? identity.douyinId ?? userId ?? label;
-      if (!key || SKIP_LABEL.test(label)) continue;
-      contacts.push({
-        key,
-        ...identity,
-        element,
-        nickname: contactNickname(element),
-        sendButton: rowSend(element),
-        userId
-      });
+      const contact = readContact(element);
+      if (contact) contacts.push(contact);
       if (contacts.length === limit) break;
     }
     return contacts;
@@ -346,6 +342,7 @@
   var OWNED_ATTRIBUTE = "data-yoko-background-share";
   var POLL_INTERVAL_MS = 150;
   var SEND_SETTLE_MS = 220;
+  var MAX_LOOKUPS = 6;
   var TARGET_TIMEOUT_MS = 1e4;
   var LIST_PATIENCE_MS = 15e3;
   var NICKNAME_PATIENCE_MS = 1800;
@@ -407,7 +404,7 @@
     return new Promise((resolve) => {
       const lookup = new AbortController();
       const resolvedAccounts = /* @__PURE__ */ new Map();
-      const accountRequests = /* @__PURE__ */ new Map();
+      const accountRequests = /* @__PURE__ */ new Set();
       const lookupReasons = /* @__PURE__ */ new Map();
       const verifiedIds = /* @__PURE__ */ new Map();
       const verifiedUserIds = /* @__PURE__ */ new Map();
@@ -420,10 +417,10 @@
       const observer = new MutationObserver(processPanel);
       const poll = window.setInterval(processPanel, POLL_INTERVAL_MS);
       let panel = null;
-      let currentSend = null;
-      let lastSentId = null;
-      let next = 0;
-      let submitted = 0;
+      const pending = new Set(ids);
+      const batch = /* @__PURE__ */ new Map();
+      let ambiguousFailure = false;
+      let activeLookups = 0;
       let waiting = false;
       let processing = false;
       let finished = false;
@@ -436,19 +433,17 @@
       let reopenAt = 0;
       let reopenAttempts = 0;
       function accountFor(id) {
-        const existing = accountRequests.get(id);
-        if (existing) return existing;
-        const request = lookupShareAccount(id, lookup.signal).then((result) => {
+        if (accountRequests.has(id) || activeLookups >= MAX_LOOKUPS) return;
+        accountRequests.add(id);
+        activeLookups++;
+        void lookupShareAccount(id, lookup.signal).then((result) => {
+          activeLookups--;
           if (result.status === "resolved") {
             resolvedAccounts.set(id, result.account);
-            lookupReasons.delete(id);
-            return result.account;
+          } else {
+            lookupReasons.set(id, LOOKUP_REASONS[result.status]);
           }
-          lookupReasons.set(id, LOOKUP_REASONS[result.status]);
-          return null;
-        });
-        accountRequests.set(id, request);
-        return request;
+        }).then(processPanel);
       }
       function snapshot() {
         initialStatuses.clear();
@@ -465,9 +460,10 @@
         return `；未发送：${[...failedIds.entries()].map(([id, reason]) => `${id}（${reason}）`).join("、")}`;
       }
       function submittedResult() {
+        const submitted = submittedIds.size;
         return {
           status: submitted ? "submitted" : "failed",
-          message: `已逐个提交自动分享（${submitted}/${ids.length} 个账号）${failureText()}，请在抖音消息中核对发送结果。`
+          message: `已提交自动分享（${submitted}/${ids.length} 个账号）${failureText()}${ambiguousFailure ? "；抖音提示发送失败，未指明好友" : ""}，请在抖音消息中核对发送结果。`
         };
       }
       function finish(result) {
@@ -503,9 +499,9 @@
         }
       }
       function finishSummary() {
-        if (failedIds.size === 0 && confirmedIds.size === ids.length) {
+        if (!ambiguousFailure && failedIds.size === 0 && confirmedIds.size === ids.length) {
           finish({ status: "sent", message: `抖音已确认分享成功：${ids.join("、")}。` });
-        } else if (submitted === 0 || confirmedIds.size === 0 && failedIds.size === ids.length) {
+        } else if (!submittedIds.size || failedIds.size === ids.length) {
           finish({ status: "failed", message: `自动分享未成功${failureText()}。` });
         } else {
           finish(submittedResult());
@@ -516,12 +512,12 @@
       }
       function armDeadline() {
         window.clearTimeout(deadlineTimer);
-        if (finished || next >= ids.length) return;
+        if (finished || !pending.size) return;
         deadlineTimer = window.setTimeout(() => {
           if (waiting || finished) return;
-          const id = ids[next];
+          const id = targetStage;
           recordFailure(id, resolvedAccounts.has(id) ? "分享面板中未找到唯一好友" : `无法解析该抖音号（${lookupReasons.get(id) ?? "尚未返回搜索结果"}），且面板中无唯一身份匹配`);
-          next++;
+          pending.delete(id);
           targetStage = "";
           void Promise.resolve().then(processPanel);
         }, searchMode ? TARGET_TIMEOUT_MS : LIST_PATIENCE_MS);
@@ -541,118 +537,103 @@
         const feedback = [...document.querySelectorAll('[role="status"],[role="alert"]')].filter((element) => initialStatuses.get(element) !== element.textContent).map((element) => element.textContent ?? "");
         if (feedback.some((text) => /发送失败|分享失败/.test(text))) return "failure";
         if (feedback.some((text) => /发送成功|分享成功|已发送/.test(text))) return "success";
-        if (currentSend && hasSharedLabel(currentSend)) return "success";
-        if (!lastSentId) return null;
-        const livePanel = findSharePanel();
-        const liveContact = livePanel ? exactContact(findRecentContacts(livePanel, Number.MAX_SAFE_INTEGER), lastSentId, resolvedAccounts.get(lastSentId), verifiedIds, verifiedUserIds) : void 0;
-        return liveContact && hasSharedLabel(liveContact.sendButton) ? "success" : null;
+        return null;
       }
       function settleSend() {
         if (finished || !waiting) return;
         waiting = false;
         const result = acknowledgement();
-        if (lastSentId && result === "success") confirm(lastSentId);
-        if (lastSentId && result === "failure") recordFailure(lastSentId, "抖音拒绝发送");
-        currentSend = null;
-        lastSentId = null;
-        if (next >= ids.length) {
+        const livePanel = findSharePanel();
+        const contacts = livePanel ? findRecentContacts(livePanel, Number.MAX_SAFE_INTEGER) : [];
+        if (batch.size > 1 && result === "failure") ambiguousFailure = true;
+        for (const [id, button] of batch) {
+          if (batch.size === 1 && result === "failure") {
+            confirmedIds.delete(id);
+            recordFailure(id, "抖音拒绝发送");
+          }
+          if (failedIds.has(id)) continue;
+          const contact = exactContact(contacts, id, resolvedAccounts.get(id), verifiedIds, verifiedUserIds);
+          if (batch.size === 1 && result === "success" || hasSharedLabel(contact?.sendButton ?? null) || !button.isConnected && hasSharedLabel(button)) confirm(id);
+        }
+        batch.clear();
+        if (!pending.size) {
           finishSummary();
           return;
         }
-        armDeadline();
         processPanel();
       }
       function skipCurrent(reason) {
-        const id = ids[next];
+        const id = pending.values().next().value;
+        if (!id) return finishSummary();
         recordFailure(id, reason);
-        next++;
+        pending.delete(id);
         targetStage = "";
         window.clearTimeout(deadlineTimer);
-        if (next >= ids.length) finishSummary();
-        else {
-          armDeadline();
-          void Promise.resolve().then(processPanel);
-        }
+        if (!pending.size) finishSummary();
+        else void Promise.resolve().then(processPanel);
       }
       function cancel() {
-        finish(submitted ? submittedResult() : { status: "cancelled", message: "已取消自动分享。" });
+        finish(submittedIds.size ? submittedResult() : { status: "cancelled", message: "已取消自动分享。" });
       }
       function onNavigation(event) {
         if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Escape"].includes(event.key)) cancel();
       }
-      async function selectTarget(currentPanel, id) {
-        let contacts = findRecentContacts(currentPanel, Number.MAX_SAFE_INTEGER);
-        let target = exactContact(contacts, id, resolvedAccounts.get(id), verifiedIds, verifiedUserIds);
-        if (target) return target;
-        const account = resolvedAccounts.get(id) ?? await accountFor(id);
-        if (finished || signal.aborted || !isCurrentVideo()) return void 0;
-        if (findSharePanel() !== currentPanel) return void 0;
-        contacts = findRecentContacts(currentPanel, Number.MAX_SAFE_INTEGER);
-        target = exactContact(contacts, id, account ?? void 0, verifiedIds, verifiedUserIds);
-        if (target) return target;
-        if (!searchMode) return void 0;
+      function filterTarget(currentPanel, id) {
+        const account = resolvedAccounts.get(id);
         const query = searchAll ? "" : account?.nickname ?? id;
         const state = search.prepare(currentPanel, query);
         if (state === "changed") queryStartedAt = Date.now();
-        if (state !== "ready") return void 0;
-        contacts = findRecentContacts(currentPanel, Number.MAX_SAFE_INTEGER);
-        target = exactContact(contacts, id, account ?? void 0, verifiedIds, verifiedUserIds);
-        if (target) return target;
+        if (state !== "ready") return;
         if (!searchAll && Date.now() - queryStartedAt >= NICKNAME_PATIENCE_MS) {
           searchAll = true;
           search.prepare(currentPanel, "");
         }
-        return void 0;
       }
-      function sendTarget(currentPanel, id) {
-        const refreshed = exactContact(findRecentContacts(currentPanel, Number.MAX_SAFE_INTEGER), id, resolvedAccounts.get(id), verifiedIds, verifiedUserIds);
-        if (!refreshed) {
-          recordFailure(id, "发送前好友身份发生变化");
-          next++;
-          return false;
-        }
-        if (refreshed.sendButton?.matches(":disabled,[aria-disabled='true']")) return false;
+      function sendTarget(currentPanel, id, refreshed) {
         if (refreshed.sendButton && hasSharedLabel(refreshed.sendButton)) {
           if (refreshed.secUid) verifiedIds.set(refreshed.secUid, id);
           if (refreshed.userId) verifiedUserIds.set(refreshed.userId, id);
           confirm(id);
-          next++;
-          targetStage = "";
-          return false;
+          pending.delete(id);
+          return;
         }
         if (!refreshed.sendButton && !refreshed.element.matches('[aria-selected="true"],[aria-pressed="true"]')) refreshed.element.click();
         if (!refreshed.sendButton) {
           const selection = exactContact(findRecentContacts(currentPanel, Number.MAX_SAFE_INTEGER), id, resolvedAccounts.get(id), verifiedIds, verifiedUserIds);
           const selected = currentPanel.querySelectorAll('[aria-selected="true"],[aria-pressed="true"]');
-          if (!selection || selected.length !== 1 || selected[0] !== selection.element) return false;
+          if (!selection || selected.length !== 1 || selected[0] !== selection.element) return;
         }
         const send = refreshed.sendButton ?? currentPanel.querySelector('[data-e2e="share-send"]');
-        if (!send || !send.isConnected || !currentPanel.contains(send) || send.matches(":disabled,[aria-disabled='true']")) return false;
+        if (finished || !isCurrentVideo() || !send || !send.isConnected || !currentPanel.contains(send) || send.matches(":disabled,[aria-disabled='true']")) return;
         if (refreshed.secUid) verifiedIds.set(refreshed.secUid, id);
         if (refreshed.userId) verifiedUserIds.set(refreshed.userId, id);
-        snapshot();
-        currentSend = send;
-        lastSentId = id;
-        submitted++;
+        if (!batch.size) snapshot();
+        batch.set(id, send);
         submittedIds.add(id);
-        next++;
-        waiting = true;
-        window.clearTimeout(deadlineTimer);
-        settleTimer = window.setTimeout(settleSend, SEND_SETTLE_MS);
+        pending.delete(id);
+        observer.takeRecords();
         send.click();
-        return true;
+        const changes = observer.takeRecords();
+        if (changes.some((change) => !currentPanel.contains(change.target))) {
+          const result = acknowledgement();
+          if (result === "failure") recordFailure(id, "抖音拒绝发送");
+          if (result === "success") confirm(id);
+          snapshot();
+        }
+        if (changes.some((change) => currentPanel.contains(change.target) && !send.contains(change.target))) dirty = true;
       }
-      async function advance() {
+      let dirty = false;
+      function advance() {
         if (finished || waiting) return;
         if (signal.aborted || !isCurrentVideo()) {
           cancel();
           return;
         }
-        if (next >= ids.length) {
+        const id = pending.values().next().value;
+        if (!id) {
           finishSummary();
           return;
         }
-        const id = ids[next];
         let currentPanel = findSharePanel();
         if (!currentPanel) {
           if (reopenAttempts < 3 && Date.now() >= reopenAt) {
@@ -669,31 +650,59 @@
           reopenAttempts = 0;
         }
         panel = currentPanel;
-        panel.setAttribute(OWNED_ATTRIBUTE, "");
+        if (!panel.hasAttribute(OWNED_ATTRIBUTE)) panel.setAttribute(OWNED_ATTRIBUTE, "");
         searchMode || (searchMode = Boolean(findShareSearch(panel)));
         beginTarget(id);
-        const target = await selectTarget(panel, id);
-        if (signal.aborted || !isCurrentVideo()) {
+        let contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
+        dirty = false;
+        for (const candidate of pending) {
+          if (finished || !panel.isConnected) break;
+          if (dirty) {
+            contacts = findRecentContacts(panel, Number.MAX_SAFE_INTEGER);
+            dirty = false;
+          }
+          const target = exactContact(contacts, candidate, resolvedAccounts.get(candidate), verifiedIds, verifiedUserIds);
+          if (!target) {
+            accountFor(candidate);
+            continue;
+          }
+          if (!target.sendButton && (batch.size || candidate !== id)) continue;
+          const current = readContact(target.element);
+          if (!current || current.secUid !== target.secUid || current.userId !== target.userId || current.douyinId !== target.douyinId || current.identityConflict) continue;
+          sendTarget(panel, candidate, current);
+          if (!current.sendButton) break;
+        }
+        if (finished) return;
+        if (!isCurrentVideo()) {
           cancel();
           return;
         }
-        if (finished || waiting || id !== ids[next]) return;
-        if (!target) {
-          if (!searchMode || searchAll) cursor.advance(panel, next);
+        if (batch.size) {
+          waiting = true;
+          window.clearTimeout(deadlineTimer);
+          targetStage = "";
+          settleTimer = window.setTimeout(settleSend, SEND_SETTLE_MS);
           return;
         }
-        sendTarget(panel, id);
-        if (!waiting && next >= ids.length) finishSummary();
+        if (!pending.size) return finishSummary();
+        if (!pending.has(id)) {
+          beginTarget(pending.values().next().value);
+          return;
+        }
+        if (!resolvedAccounts.has(id) && !lookupReasons.has(id)) return;
+        if (searchMode) filterTarget(panel, id);
+        if (!searchMode || searchAll) cursor.advance(panel, ids.indexOf(id));
       }
       function processPanel() {
         if (finished || processing) return;
         processing = true;
-        void advance().catch(() => {
-          if (next < ids.length) skipCurrent("无法操作原生分享面板");
-          else finishSummary();
-        }).finally(() => {
+        try {
+          advance();
+        } catch {
+          skipCurrent("无法操作原生分享面板");
+        } finally {
           processing = false;
-        });
+        }
       }
       signal.addEventListener("abort", cancel, { once: true });
       window.addEventListener("popstate", cancel);
@@ -703,7 +712,7 @@
       document.addEventListener("pointerdown", cancel, true);
       document.addEventListener("touchstart", cancel, { capture: true, passive: true });
       document.documentElement.classList.add(PENDING_CLASS);
-      observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled", "aria-disabled", "hidden"] });
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled", "aria-disabled", "hidden", "data-douyin-id", "data-userid", "href", "data-sec-uid"] });
       try {
         openSharePanel(share);
         processPanel();
@@ -716,6 +725,7 @@
   // scripts/douyin-four-actions/src/share-settings.ts
   var SETTINGS_KEY = "yoko-douyin-four-actions-share-ids";
   var HOST_ID = "yoko-douyin-four-actions-settings";
+  var noticeTimer = 0;
   function parseIds(value) {
     return [...new Set(value.split(/[\s,，;；]+/).map((id) => id.replace(/^@/, "").trim().toLowerCase()).filter(Boolean))];
   }
@@ -878,9 +888,14 @@
     document.body.append(host);
     return root;
   }
-  function showShareNotice(message, cancel) {
+  function showShareNotice(message, cancel, duration = 0) {
     const root = ensureShareSettings();
-    root.querySelector(".notice").hidden = false;
+    window.clearTimeout(noticeTimer);
+    const notice = root.querySelector(".notice");
+    notice.hidden = false;
+    if (duration) noticeTimer = window.setTimeout(() => {
+      notice.hidden = true;
+    }, duration);
     const status = root.querySelector(".notice [role='status']");
     if (status.textContent !== message) status.textContent = message;
     const cancelButton = root.querySelector(".cancel-share");
@@ -1142,7 +1157,7 @@
         button.disabled = false;
         button.removeAttribute("aria-busy");
       }
-      showShareNotice(result.message);
+      showShareNotice(result.message, void 0, result.status === "sent" ? 2e3 : 8e3);
       if (recommendTriggered && result.status === "sent") {
         completedVideos.add(videoRoot);
         button.classList.remove(`${BUTTON_CLASS}--partial`);
