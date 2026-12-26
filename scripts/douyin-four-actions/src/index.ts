@@ -300,7 +300,6 @@ function installFor(actions: ActionElements): void {
     button.setAttribute("aria-busy", "true");
     const controller = new AbortController();
     sharing = controller;
-    showShareNotice("正在后台匹配自动分享好友…", () => controller.abort());
     let result;
     try {
       result = currentActions.share
@@ -317,10 +316,10 @@ function installFor(actions: ActionElements): void {
       button.disabled = false;
       button.removeAttribute("aria-busy");
     }
-    showShareNotice(result.message, undefined, 1500);
     const latestLike = findActions(document)?.like;
     if (!latestLike || videoIdentity(latestLike) !== currentVideo) return;
     if (recommendTriggered && result.status === "sent") {
+      showShareNotice("四连成功", undefined, 1500);
       completedVideos.add(currentVideo);
       button.classList.remove(`${BUTTON_CLASS}--partial`);
       button.classList.add(ACTIVE_CLASS);

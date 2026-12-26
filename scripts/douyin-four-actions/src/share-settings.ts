@@ -20,13 +20,8 @@ function hideNativeNotice(element: HTMLElement, allowLeafFallback = false): void
   }
   if (!target && allowLeafFallback && element.children.length === 0 && element !== document.body) target = element;
   if (!target) return;
-  const backgroundSharing = document.documentElement.classList.contains("yoko-douyin-background-share");
-  if (target.hasAttribute("data-yoko-native-notice")) {
-    if (!backgroundSharing) showShareNotice(text, undefined, 1500);
-    return;
-  }
+  if (target.hasAttribute("data-yoko-native-notice")) return;
   target.setAttribute("data-yoko-native-notice", "");
-  if (!backgroundSharing) showShareNotice(text, undefined, 1500);
 }
 
 function installNativeNoticeStyle(): void {
@@ -215,7 +210,6 @@ export function ensureShareSettings(): ShadowRoot {
     try {
       window.localStorage.setItem(SETTINGS_KEY, ids.join("\n"));
       close();
-      showShareNotice(ids.length ? "自动分享设置已保存，下次四连时生效。" : "自动分享已关闭，四连时不会弹出分享面板。");
     } catch {
       feedback.textContent = "保存失败，请检查浏览器的站点存储设置。";
     }

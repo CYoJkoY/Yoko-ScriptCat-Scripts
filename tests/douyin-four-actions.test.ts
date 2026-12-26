@@ -357,11 +357,11 @@ describe("Douyin action bar integration", () => {
     expect(sends).toBe(1);
     expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 1500);
     expect(document.getElementById("yoko-douyin-four-actions-settings")?.shadowRoot?.querySelector(".notice [role='status']")?.textContent)
-      .toContain("unique_88");
+      .toBe("四连成功");
     expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(true);
   });
 
-  it("cancels pending sharing from the persistent notice and does not send later", async () => {
+  it("cancels pending sharing on user navigation without showing progress notices", async () => {
     window.localStorage.setItem("yoko-douyin-four-actions-share-ids", "unique_88");
     document.body.innerHTML = `
       <div data-e2e="feed-active-video"><div class="bar">
@@ -384,13 +384,14 @@ describe("Douyin action bar integration", () => {
     button.click();
     expect(button.disabled).toBe(true);
     const root = document.getElementById("yoko-douyin-four-actions-settings")!.shadowRoot!;
-    root.querySelector<HTMLButtonElement>(".cancel-share")!.click();
+    expect(root.querySelector<HTMLElement>(".notice")!.classList.contains("visible")).toBe(false);
+    document.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
     await new Promise((resolve) => window.setTimeout(resolve, 0));
     send.disabled = false;
     expect(sends).not.toHaveBeenCalled();
     expect(button.disabled).toBe(false);
     expect(panel.isConnected).toBe(false);
-    expect(root.querySelector(".notice [role='status']")?.textContent).toContain("已取消");
+    expect(root.querySelector<HTMLElement>(".notice")!.classList.contains("visible")).toBe(false);
     expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(false);
   });
 });

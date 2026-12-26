@@ -92,7 +92,7 @@ describe("background native sharing", () => {
     expect(notice.querySelector('[role="status"]')?.textContent).toBe("正在分享");
   });
 
-  it("replaces native action notices with one right-side drawer", async () => {
+  it("hides native action notices without showing another toast", async () => {
     const root = ensureShareSettings();
     const notice = root.querySelector<HTMLElement>(".notice")!;
     const native = document.createElement("div");
@@ -101,13 +101,10 @@ describe("background native sharing", () => {
     document.body.append(native);
     await Promise.resolve();
     expect(native.hasAttribute("data-yoko-native-notice")).toBe(true);
-    expect(notice.classList.contains("visible")).toBe(true);
-    expect(notice.querySelector('[role="status"]')?.textContent).toBe("收藏成功");
+    expect(notice.classList.contains("visible")).toBe(false);
     native.textContent = "分享成功";
     await Promise.resolve();
     await Promise.resolve();
-    expect(notice.querySelector('[role="status"]')?.textContent).toBe("分享成功");
-    await vi.advanceTimersByTimeAsync(1500);
     expect(notice.classList.contains("visible")).toBe(false);
   });
 
@@ -123,7 +120,7 @@ describe("background native sharing", () => {
     await Promise.resolve();
     expect(toast.hasAttribute("data-yoko-native-notice")).toBe(true);
     expect(document.getElementById("yoko-douyin-native-notice-style")?.textContent).toContain("[data-yoko-native-notice]");
-    expect(notice.querySelector('[role="status"]')?.textContent).toBe("收藏成功");
+    expect(notice.classList.contains("visible")).toBe(false);
   });
 
   it("installs a background rule for alternate native share dialogs", async () => {
