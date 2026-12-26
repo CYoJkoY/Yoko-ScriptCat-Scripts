@@ -140,6 +140,48 @@ describe("background native sharing", () => {
     expect(root.querySelector(".notice.visible")).toBeNull();
   });
 
+  it("recovers when the browser closes an accepted popover before the timeout", async () => {
+    const root = ensureShareSettings();
+    const notice = root.querySelector<HTMLElement>(".notice")!;
+    notice.setAttribute("popover", "manual");
+    let opened = false;
+    notice.showPopover = () => { opened = true; };
+    vi.spyOn(notice, "matches").mockImplementation(() => opened);
+    showShareNotice("四连成功", undefined, 1500);
+    expect(opened).toBe(true);
+    opened = false;
+    notice.dispatchEvent(new Event("toggle"));
+    expect(notice.hasAttribute("popover")).toBe(false);
+    expect(root.querySelectorAll(".notice.visible")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(root.querySelector(".notice.visible")).toBeNull();
+  });
+
+  it("restores a missing drawer during presentation, not after dismissal", async () => {
+    showShareNotice("四连成功", undefined, 1500);
+    document.getElementById("yoko-douyin-four-actions-settings")!.remove();
+    await vi.advanceTimersByTimeAsync(350);
+    const root = ensureShareSettings();
+    expect(root.querySelector(".notice.visible [role=status]")?.textContent).toBe("四连成功");
+    root.querySelector<HTMLButtonElement>(".dismiss")!.click();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(root.querySelector(".notice.visible")).toBeNull();
+  });
+
+  it("falls back when the drawer is still offscreen after the entrance transition", async () => {
+    const root = ensureShareSettings();
+    const notice = root.querySelector<HTMLElement>(".notice")!;
+    notice.style.transform = "translateX(120%)";
+    vi.spyOn(notice, "getBoundingClientRect").mockReturnValue(new DOMRect(innerWidth, 16, 340, 90));
+    showShareNotice("四连成功", undefined, 1500);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(notice.style.transform).toBe("none");
+    expect(notice.style.position).toBe("fixed");
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(notice.hasAttribute("style")).toBe(false);
+    expect(root.querySelector(".notice.visible")).toBeNull();
+  });
+
   it.each([
     ["分享成功", "sent"], ["发送失败", "failed"], ["收藏成功", "submitted"],
   ])("reads a hidden native %s receipt without an ARIA role", async (message, expected) => {
@@ -315,6 +357,23 @@ describe("background native sharing", () => {
     expect((await pending).status).toBe("sent");
     expect(sendClick).toHaveBeenCalledTimes(1);
   });
+
+  it.each([["分享成功", "sent"], ["发送失败", "failed"], ["收藏成功", "submitted"]])(
+    "checks a %s toast removed before click returns", async (message, expected) => {
+      const { share, send, sendClick } = fixture(["unique_88"], "");
+      send.addEventListener("click", () => {
+        const toast = document.createElement("div");
+        toast.className = "douyin-toast";
+        toast.textContent = message;
+        document.body.append(toast);
+        toast.remove();
+      });
+      const pending = autoShare(share, ["unique_88"], controller.signal, () => true);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect((await pending).status).toBe(expected);
+      expect(sendClick).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([40, 670])("captures a short-lived receipt arriving at %i ms without sending twice", async (delay) => {
     ensureShareSettings();
