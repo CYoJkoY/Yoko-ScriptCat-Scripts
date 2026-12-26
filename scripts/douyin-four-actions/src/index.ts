@@ -16,7 +16,8 @@ type ActionElements = Partial<Record<ActionName, HTMLElement>> & { like: HTMLEle
 
 const actionNames = Object.keys(LABELS) as ActionName[];
 const countedActions = ["like", "favorite", "share"] as const;
-const completedVideos = new WeakSet<Element>();
+const completedVideos = new Set<Element | string>();
+const buttonVideos = new WeakMap<HTMLButtonElement, Element | string>();
 let sharing: AbortController | null = null;
 const ACTIVE_VIDEO_SELECTOR = '[data-e2e="feed-active-video"], [data-e2e="sliderVideo"]';
 const COUNT_SELECTOR = '[data-e2e*="count" i],[class*="count" i]';
@@ -213,9 +214,22 @@ function styleButton(): void {
 }
 
 function nearestVideoRoot(element: HTMLElement): Element {
-  return element.closest<HTMLElement>(
+  return element.closest<HTMLElement>(ACTIVE_VIDEO_SELECTOR) ?? element.parentElement?.closest<HTMLElement>(
     '[data-e2e*="video"],[data-e2e*="Video"],article,[class*="video-info"],[class*="VideoInfo"]',
   ) ?? element.parentElement ?? element;
+}
+
+function videoIdentity(element: HTMLElement): Element | string {
+  const root = nearestVideoRoot(element);
+  for (const attribute of ["data-aweme-id", "data-video-id", "data-item-id"]) {
+    const value = root.getAttribute(attribute) ?? root.querySelector(`[${attribute}]`)?.getAttribute(attribute);
+    if (value) return `${attribute}:${value}`;
+  }
+  const source = root.querySelector("video")?.getAttribute("src") ?? root.querySelector("video source")?.getAttribute("src");
+  if (source) return `source:${source}`;
+  const url = new URL(location.href);
+  const id = url.searchParams.get("modal_id") ?? url.pathname.match(/\/video\/(\d+)/)?.[1];
+  return id ? `video:${id}` : root;
 }
 
 function updateCount(button: HTMLButtonElement, actions: ActionElements): void {
@@ -238,7 +252,15 @@ function installFor(actions: ActionElements): void {
   const actionBar = likeWrapper?.parentElement;
   if (!likeWrapper || !actionBar) return;
   const existing = actionBar.querySelector<HTMLButtonElement>(`.${BUTTON_CLASS}`);
+  const videoRoot = videoIdentity(like);
   if (existing) {
+    if (buttonVideos.get(existing) !== videoRoot) {
+      existing.classList.remove(ACTIVE_CLASS, `${BUTTON_CLASS}--partial`);
+      existing.title = "一键点赞、推荐、收藏、分享";
+      existing.setAttribute("aria-label", "一键四连：点赞、推荐、收藏、分享");
+      if (completedVideos.has(videoRoot)) existing.classList.add(ACTIVE_CLASS);
+      buttonVideos.set(existing, videoRoot);
+    }
     updateCount(existing, actions);
     return;
   }
@@ -254,11 +276,12 @@ function installFor(actions: ActionElements): void {
   count.className = `${BUTTON_CLASS}__count`;
   button.append(count);
 
-  const videoRoot = nearestVideoRoot(like);
+  buttonVideos.set(button, videoRoot);
   if (completedVideos.has(videoRoot)) button.classList.add(ACTIVE_CLASS);
   button.addEventListener("click", async () => {
     if (sharing) return;
     const currentActions = findActions(document) ?? actions;
+    const currentVideo = videoIdentity(currentActions.like);
     const originalVideo = currentActions.like.closest(ACTIVE_VIDEO_SELECTOR);
     let recommendTriggered = false;
     for (const action of actionNames) {
@@ -282,7 +305,10 @@ function installFor(actions: ActionElements): void {
     try {
       result = currentActions.share
         ? await autoShare(currentActions.share, readShareIds(), controller.signal,
-          () => isSameVideo(findActions(document)?.like, originalVideo), () => findActions(document)?.share)
+          () => {
+            const currentLike = findActions(document)?.like;
+            return isSameVideo(currentLike, originalVideo) && !!currentLike && videoIdentity(currentLike) === currentVideo;
+          }, () => findActions(document)?.share)
         : { status: "failed", message: "未找到当前视频的分享按钮，请稍后重试。" };
     } catch {
       result = { status: "failed", message: "自动分享失败，请稍后重试。" };
@@ -291,9 +317,11 @@ function installFor(actions: ActionElements): void {
       button.disabled = false;
       button.removeAttribute("aria-busy");
     }
-    showShareNotice(result.message, undefined, result.status === "sent" ? 2000 : 8000);
+    showShareNotice(result.message, undefined, 1500);
+    const latestLike = findActions(document)?.like;
+    if (!latestLike || videoIdentity(latestLike) !== currentVideo) return;
     if (recommendTriggered && result.status === "sent") {
-      completedVideos.add(videoRoot);
+      completedVideos.add(currentVideo);
       button.classList.remove(`${BUTTON_CLASS}--partial`);
       button.classList.add(ACTIVE_CLASS);
       button.title = "已执行点赞、P键推荐、收藏；抖音已确认分享成功";
@@ -323,8 +351,10 @@ function start(): void {
     subtree: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ["aria-hidden", "aria-label", "class", "data-e2e", "hidden", "style", "title"],
+    attributeFilter: ["aria-hidden", "aria-label", "class", "data-e2e", "hidden", "style", "title", "src", "data-aweme-id", "data-video-id", "data-item-id"],
   });
+  window.addEventListener("popstate", scan);
+  document.addEventListener("loadedmetadata", scan, true);
 }
 
 if (document.readyState === "loading") {
