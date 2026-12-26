@@ -1,6 +1,7 @@
 const SETTINGS_KEY = "yoko-douyin-four-actions-share-ids";
 const HOST_ID = "yoko-douyin-four-actions-settings";
 const NATIVE_NOTICE_STYLE_ID = "yoko-douyin-native-notice-style";
+export const NATIVE_NOTICE_SELECTOR = '[role="status"],[role="alert"],[class*="toast" i],[data-e2e*="toast" i]';
 let noticeTimer = 0;
 let nativeNoticeObserver: MutationObserver | undefined;
 
@@ -12,7 +13,7 @@ function hideNativeNotice(element: HTMLElement, allowLeafFallback = false): void
   let target: HTMLElement | null = null;
   let ancestor: HTMLElement | null = element;
   for (let depth = 0; ancestor && ancestor !== document.body && depth < 7; depth++, ancestor = ancestor.parentElement) {
-    const semanticToast = ancestor.matches('[role="status"],[role="alert"],[class*="toast" i],[data-e2e*="toast" i]');
+    const semanticToast = ancestor.matches(NATIVE_NOTICE_SELECTOR);
     const bounds = ancestor.getBoundingClientRect();
     const positionedToast = ["fixed", "absolute"].includes(getComputedStyle(ancestor).position)
       && bounds.width >= 80 && bounds.width <= 600 && bounds.height >= 20 && bounds.height <= 160;
@@ -42,7 +43,7 @@ function observeNativeNotices(): void {
       for (const node of record.addedNodes) {
         if (!(node instanceof HTMLElement)) continue;
         hideNativeNotice(node, true);
-        for (const child of node.querySelectorAll<HTMLElement>('[role="status"],[role="alert"],[class*="toast" i],[data-e2e*="toast" i]')) {
+        for (const child of node.querySelectorAll<HTMLElement>(NATIVE_NOTICE_SELECTOR)) {
           hideNativeNotice(child);
         }
       }
@@ -181,9 +182,8 @@ export function ensureShareSettings(): ShadowRoot {
   launcher.addEventListener("click", open);
   root.querySelector(".open-settings")!.addEventListener("click", open);
   root.querySelector(".cancel-settings")!.addEventListener("click", close);
-  root.querySelector(".dismiss")!.addEventListener("click", () => {
-    root.querySelector<HTMLElement>(".notice")!.hidden = true;
-  });
+  const notice = root.querySelector<HTMLElement>(".notice")!;
+  root.querySelector(".dismiss")!.addEventListener("click", () => hideShareNotice(notice));
   overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
   overlay.addEventListener("keydown", (event) => {
     event.stopPropagation();
@@ -219,16 +219,19 @@ export function ensureShareSettings(): ShadowRoot {
   return root;
 }
 
+function hideShareNotice(notice: HTMLElement): void {
+  window.clearTimeout(noticeTimer);
+  notice.classList.remove("visible");
+  notice.setAttribute("aria-hidden", "true");
+}
+
 export function showShareNotice(message: string, cancel?: () => void, duration = 0): void {
   const root = ensureShareSettings();
   window.clearTimeout(noticeTimer);
   const notice = root.querySelector<HTMLElement>(".notice")!;
   notice.classList.add("visible");
   notice.setAttribute("aria-hidden", "false");
-  if (duration) noticeTimer = window.setTimeout(() => {
-    notice.classList.remove("visible");
-    notice.setAttribute("aria-hidden", "true");
-  }, duration);
+  if (duration) noticeTimer = window.setTimeout(() => hideShareNotice(notice), duration);
   const status = root.querySelector<HTMLElement>(".notice [role='status']")!;
   if (status.textContent !== message) status.textContent = message;
   const cancelButton = root.querySelector<HTMLButtonElement>(".cancel-share")!;
