@@ -92,6 +92,37 @@ describe("background native sharing", () => {
     expect(notice.querySelector('[role="status"]')?.textContent).toBe("正在分享");
   });
 
+  it("reopens the single success drawer after dismissal and retracts 1500 ms after the latest success", async () => {
+    const root = ensureShareSettings();
+    const notice = root.querySelector<HTMLElement>(".notice")!;
+    showShareNotice("四连成功", undefined, 1500);
+    root.querySelector<HTMLButtonElement>(".dismiss")!.click();
+    expect(notice.getAttribute("aria-hidden")).toBe("true");
+    await vi.advanceTimersByTimeAsync(500);
+    showShareNotice("四连成功", undefined, 1500);
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(root.querySelectorAll(".notice.visible:not([hidden])[aria-hidden='false']")).toHaveLength(1);
+    expect(notice.querySelector('[role="status"]')?.textContent).toBe("四连成功");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(notice.classList.contains("visible")).toBe(false);
+    expect(notice.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it.each([
+    ["分享成功", "sent"], ["发送失败", "failed"], ["收藏成功", "submitted"],
+  ])("reads a hidden native %s receipt without an ARIA role", async (message, expected) => {
+    ensureShareSettings();
+    const { share, send } = fixture(["unique_88"], "");
+    const toast = document.createElement("div");
+    toast.className = "douyin-toast";
+    toast.innerHTML = `<span>${message}</span>`;
+    send!.addEventListener("click", () => window.setTimeout(() => document.body.append(toast), 50));
+    const pending = autoShare(share, ["unique_88"], controller.signal, () => true);
+    await vi.runAllTimersAsync();
+    expect(toast.hasAttribute("data-yoko-native-notice")).toBe(true);
+    expect((await pending).status).toBe(expected);
+  });
+
   it("hides native action notices without showing another toast", async () => {
     const root = ensureShareSettings();
     const notice = root.querySelector<HTMLElement>(".notice")!;

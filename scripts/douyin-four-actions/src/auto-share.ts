@@ -1,10 +1,12 @@
 import { findRecentContacts, hasSharedLabel, readContact, type RecentContact } from "./recent-share";
 import { findSharePanel, openSharePanel, PANEL_SELECTOR } from "./share-panel";
 import { ShareListCursor } from "./share-list";
+import { NATIVE_NOTICE_SELECTOR } from "./share-settings";
 import { findShareSearch, lookupShareAccount, ShareContactSearch, type ShareAccount, type ShareLookup } from "./share-search";
 
 const PENDING_CLASS = "yoko-douyin-background-share";
 const OWNED_ATTRIBUTE = "data-yoko-background-share";
+const FEEDBACK_SELECTOR = `${NATIVE_NOTICE_SELECTOR},[data-yoko-native-notice]`;
 const POLL_INTERVAL_MS = 150;
 const SEND_SETTLE_MS = 220;
 const MAX_LOOKUPS = 6;
@@ -151,7 +153,7 @@ export function autoShare(
 
     function snapshot(): void {
       initialStatuses.clear();
-      for (const element of document.querySelectorAll<HTMLElement>('[role="status"],[role="alert"]')) initialStatuses.set(element, element.textContent);
+      for (const element of document.querySelectorAll<HTMLElement>(FEEDBACK_SELECTOR)) initialStatuses.set(element, element.textContent);
     }
 
     function clearTimers(): void {
@@ -249,8 +251,10 @@ export function autoShare(
     }
 
     function acknowledgement(): "success" | "failure" | null {
-      const feedback = [...document.querySelectorAll<HTMLElement>('[role="status"],[role="alert"]')]
+      const feedback = [...document.querySelectorAll<HTMLElement>(FEEDBACK_SELECTOR)]
         .filter((element) => initialStatuses.get(element) !== element.textContent)
+        .filter((element) => element.matches('[role="status"],[role="alert"]')
+          || /^(?:发送成功|分享成功|发送失败|分享失败)[！!。]?$/.test(element.textContent?.trim() ?? ""))
         .map((element) => element.textContent ?? "");
       if (feedback.some((text) => /发送失败|分享失败/.test(text))) return "failure";
       if (feedback.some((text) => /发送成功|分享成功|已发送/.test(text))) return "success";

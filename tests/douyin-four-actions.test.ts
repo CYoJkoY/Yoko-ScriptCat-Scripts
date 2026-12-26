@@ -363,7 +363,7 @@ describe("Douyin action bar integration", () => {
       panel.querySelector("[data-e2e='share-friend-send']")!.addEventListener("click", () => {
         sends += 1;
         const status = document.createElement("p");
-        status.setAttribute("role", "status");
+        status.setAttribute("data-e2e", "share-toast");
         status.textContent = "分享成功";
         document.body.append(status);
         panel.remove();
@@ -377,8 +377,11 @@ describe("Douyin action bar integration", () => {
     await vi.waitFor(() => expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(true));
     expect(sends).toBe(1);
     expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 1500);
-    expect(document.getElementById("yoko-douyin-four-actions-settings")?.shadowRoot?.querySelector(".notice [role='status']")?.textContent)
+    const settings = document.getElementById("yoko-douyin-four-actions-settings")!.shadowRoot!;
+    expect(document.querySelector('[data-e2e="share-toast"]')?.hasAttribute("data-yoko-native-notice")).toBe(true);
+    expect(settings.querySelector(".notice.visible:not([hidden])[aria-hidden='false'] [role='status']")?.textContent)
       .toBe("四连成功");
+    settings.querySelector<HTMLButtonElement>(".dismiss")!.click();
     expect([...values.keys()].filter(key => key.startsWith(prefix))).toHaveLength(1000);
     expect(values.has(`${prefix}video:old-1`)).toBe(false);
     expect(values.has(`${prefix}video:old-2`)).toBe(true);
@@ -391,6 +394,7 @@ describe("Douyin action bar integration", () => {
     document.querySelector("video")!.src = revisit;
     installFor(findActions(document)!);
     expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(true);
+    expect(settings.querySelector(".notice.visible")).toBeNull();
     document.body.innerHTML = render(revisit);
     installFor(findActions(document)!);
     expect(document.querySelector(".yoko-douyin-four-actions--active")?.getAttribute("aria-label")).toContain("已确认分享成功");
