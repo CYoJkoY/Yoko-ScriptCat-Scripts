@@ -209,7 +209,7 @@ function styleButton(): void {
     .${BUTTON_CLASS}--active{color:#fff;filter:brightness(1.2)}
     .${BUTTON_CLASS}--active .${BUTTON_CLASS}__icon{filter:drop-shadow(0 0 4px #fff)}
     .${BUTTON_CLASS}--partial{color:#ffd76e}
-    .${BUTTON_CLASS}--partial .${BUTTON_CLASS}__icon{filter:drop-shadow(0 0 3px #ffd76e)}
+    .${BUTTON_CLASS}--partial .${BUTTON_CLASS}__icon{opacity:.65;filter:none}
     .${BUTTON_CLASS}:focus-visible{outline:2px solid #fff;outline-offset:3px;border-radius:4px}
   `;
   (document.head ?? document.documentElement).append(style);

@@ -3,6 +3,7 @@ const HOST_ID = "yoko-douyin-four-actions-settings";
 const NATIVE_NOTICE_STYLE_ID = "yoko-douyin-native-notice-style";
 export const NATIVE_NOTICE_SELECTOR = '[role="status"],[role="alert"],[class*="toast" i],[data-e2e*="toast" i]';
 let noticeTimer = 0;
+let noticeCheckTimer = 0;
 let nativeNoticeObserver: MutationObserver | undefined;
 
 const nativeNoticePattern = /^(?:收藏成功|已收藏|取消收藏成功|分享成功|已分享|分享失败|发送成功|发送失败)(?:[！!。]|$)/;
@@ -194,6 +195,11 @@ export function ensureShareSettings(): ShadowRoot | HTMLElement {
   root.querySelector(".cancel-settings")!.addEventListener("click", close);
   const notice = root.querySelector<HTMLElement>(".notice")!;
   if (root !== host && typeof notice.showPopover === "function") notice.setAttribute("popover", "manual");
+  notice.addEventListener("toggle", () => {
+    if (notice.classList.contains("visible") && notice.hasAttribute("popover") && !notice.matches(":popover-open")) {
+      notice.removeAttribute("popover");
+    }
+  });
   root.querySelector(".dismiss")!.addEventListener("click", () => hideShareNotice(notice));
   overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
   overlay.addEventListener("keydown", (event) => {
@@ -232,7 +238,9 @@ export function ensureShareSettings(): ShadowRoot | HTMLElement {
 
 function hideShareNotice(notice: HTMLElement): void {
   window.clearTimeout(noticeTimer);
+  window.clearTimeout(noticeCheckTimer);
   notice.classList.remove("visible");
+  notice.removeAttribute("style");
   notice.setAttribute("aria-hidden", "true");
   if (notice.hasAttribute("popover")) {
     try {
@@ -254,17 +262,43 @@ function openShareNotice(notice: HTMLElement): void {
   }
 }
 
-export function showShareNotice(message: string, cancel?: () => void, duration = 0): void {
+function presentNotice(message: string, cancel?: () => void): HTMLElement {
   const root = ensureShareSettings();
-  window.clearTimeout(noticeTimer);
   const notice = root.querySelector<HTMLElement>(".notice")!;
-  openShareNotice(notice);
-  notice.classList.add("visible");
-  notice.setAttribute("aria-hidden", "false");
-  if (duration) noticeTimer = window.setTimeout(() => hideShareNotice(notice), duration);
   const status = root.querySelector<HTMLElement>(".notice [role='status']")!;
   if (status.textContent !== message) status.textContent = message;
   const cancelButton = root.querySelector<HTMLButtonElement>(".cancel-share")!;
   cancelButton.hidden = cancel === undefined;
   cancelButton.onclick = cancel ?? null;
+  openShareNotice(notice);
+  notice.classList.add("visible");
+  notice.setAttribute("aria-hidden", "false");
+  return notice;
+}
+
+function visibleAtTopRight(notice: HTMLElement): boolean {
+  const rect = notice.getBoundingClientRect();
+  if (!rect.width || !rect.height || rect.top < 0 || rect.top > 32 || Math.abs(innerWidth - rect.right) > 32) return false;
+  if (notice.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return false;
+  const hit = document.elementFromPoint(rect.left + 12, rect.top + 12);
+  return hit?.id === HOST_ID || notice.contains(hit);
+}
+
+export function showShareNotice(message: string, cancel?: () => void, duration = 0): void {
+  window.clearTimeout(noticeTimer);
+  window.clearTimeout(noticeCheckTimer);
+  let notice = presentNotice(message, cancel);
+  noticeCheckTimer = window.setTimeout(() => {
+    if (!notice.isConnected) {
+      notice = presentNotice(message, cancel);
+      return;
+    }
+    if (!visibleAtTopRight(notice)) {
+      notice.removeAttribute("popover");
+      const host = document.getElementById(HOST_ID)!;
+      if (getComputedStyle(host).display === "none") host.style.setProperty("display", "contents", "important");
+      notice.style.cssText = "display:block!important;position:fixed!important;inset:16px 16px auto auto!important;margin:0!important;z-index:2147483647!important;transform:none!important;opacity:1!important;visibility:visible!important;background:#24252f;color:#fff;padding:12px 14px";
+    }
+  }, 300);
+  if (duration) noticeTimer = window.setTimeout(() => hideShareNotice(notice), duration);
 }

@@ -268,23 +268,25 @@ export function autoShare(
       return success ? "success" : null;
     }
 
-    function observeReceipts(records: MutationRecord[]): void {
+    function receiptFromChanges(records: MutationRecord[]) {
       const changed = new Set<HTMLElement>();
-      let panelChanged = false;
       for (const record of records) {
         const target = record.target instanceof Element ? record.target : record.target.parentElement;
         const feedback = target?.closest<HTMLElement>(FEEDBACK_SELECTOR);
         if (feedback) changed.add(feedback);
-        if (panel?.contains(record.target)) panelChanged = true;
         for (const node of record.addedNodes) {
           if (!(node instanceof HTMLElement)) continue;
           if (node.matches(FEEDBACK_SELECTOR)) changed.add(node);
           for (const child of node.querySelectorAll<HTMLElement>(FEEDBACK_SELECTOR)) changed.add(child);
         }
       }
-      const result = acknowledgement(changed);
+      return acknowledgement(changed);
+    }
+
+    function observeReceipts(records: MutationRecord[]): void {
+      const result = receiptFromChanges(records);
       if (result && receipt !== "failure") receipt = result;
-      if (extending && (result || panelChanged)) settleSend();
+      if (extending && (result || records.some((record) => panel?.contains(record.target)))) settleSend();
     }
 
     function settleSend(expired = false): void {
@@ -381,7 +383,7 @@ export function autoShare(
       send.click();
       const changes = observer.takeRecords();
       if (changes.some((change) => !currentPanel.contains(change.target))) {
-        const result = acknowledgement(document.querySelectorAll<HTMLElement>(FEEDBACK_SELECTOR));
+        const result = receiptFromChanges(changes);
         if (result === "failure") recordFailure(id, "抖音拒绝发送");
         if (result === "success") confirm(id);
         snapshot();
