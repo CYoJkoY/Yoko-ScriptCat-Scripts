@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.7.6
+// @version      1.7.7
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示点赞、收藏、分享计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
@@ -431,6 +431,9 @@
       .feedback{color:#ffd76e;min-height:21px}
       .notice{position:fixed;top:16px;right:16px;z-index:2147483647;width:340px;max-width:calc(100vw - 32px);padding:12px 14px;border:1px solid #50515c;border-radius:10px;background:#24252f;color:#fff;box-shadow:0 3px 16px #0006;transform:translateX(calc(100% + 24px));opacity:0;visibility:hidden;pointer-events:none;transition:transform 240ms cubic-bezier(.2,.8,.2,1),opacity 180ms ease,visibility 0s linear 240ms}
       .notice.visible{transform:translateX(0);opacity:1;visibility:visible;pointer-events:auto;transition-delay:0s}
+      .notice[popover]{margin:0;bottom:auto;left:auto;transition-property:transform,opacity,visibility,display,overlay;transition-duration:240ms,180ms,0s,240ms,240ms;transition-delay:0s,0s,240ms,0s,0s;transition-behavior:allow-discrete}
+      .notice[popover].visible{transition-delay:0s}
+      @starting-style{.notice[popover].visible{transform:translateX(calc(100% + 24px));opacity:0}}
       @media(prefers-reduced-motion:reduce){.notice{transition:none}}
       .notice p{margin:0 0 8px;color:inherit}
       .notice button{padding:4px 9px;margin-right:6px}
@@ -512,6 +515,7 @@
     root.querySelector(".open-settings").addEventListener("click", open);
     root.querySelector(".cancel-settings").addEventListener("click", close);
     const notice = root.querySelector(".notice");
+    if (typeof notice.showPopover === "function") notice.popover = "manual";
     root.querySelector(".dismiss").addEventListener("click", () => hideShareNotice(notice));
     overlay.addEventListener("click", (event) => {
       if (event.target === overlay) close();
@@ -553,11 +557,13 @@
     window.clearTimeout(noticeTimer);
     notice.classList.remove("visible");
     notice.setAttribute("aria-hidden", "true");
+    if (notice.popover) notice.hidePopover();
   }
   function showShareNotice(message, cancel, duration = 0) {
     const root = ensureShareSettings();
     window.clearTimeout(noticeTimer);
     const notice = root.querySelector(".notice");
+    if (notice.popover && !notice.matches(":popover-open")) notice.showPopover();
     notice.classList.add("visible");
     notice.setAttribute("aria-hidden", "false");
     if (duration) noticeTimer = window.setTimeout(() => hideShareNotice(notice), duration);
@@ -574,6 +580,7 @@
   var FEEDBACK_SELECTOR = `${NATIVE_NOTICE_SELECTOR},[data-yoko-native-notice]`;
   var POLL_INTERVAL_MS = 150;
   var SEND_SETTLE_MS = 220;
+  var RECEIPT_TIMEOUT_MS = 1500;
   var MAX_LOOKUPS = 6;
   var TARGET_TIMEOUT_MS = 1e4;
   var LIST_PATIENCE_MS = 15e3;
@@ -646,7 +653,11 @@
       const initialStatuses = /* @__PURE__ */ new Map();
       const cursor = new ShareListCursor();
       const search = new ShareContactSearch();
-      const observer = new MutationObserver(() => {
+      const observer = new MutationObserver((records) => {
+        if (waiting) {
+          observeReceipts(records);
+          return;
+        }
         const currentPanel = findSharePanel();
         if (currentPanel && document.documentElement.classList.contains(PENDING_CLASS)) {
           currentPanel.setAttribute(OWNED_ATTRIBUTE, "");
@@ -661,6 +672,8 @@
       let ambiguousFailure = false;
       let activeLookups = 0;
       let waiting = false;
+      let extending = false;
+      let receipt = null;
       let processing = false;
       let finished = false;
       let searchMode = false;
@@ -772,16 +785,37 @@
         failedIds.delete(id);
         confirmedIds.add(id);
       }
-      function acknowledgement() {
-        const feedback = [...document.querySelectorAll(FEEDBACK_SELECTOR)].filter((element) => initialStatuses.get(element) !== element.textContent).filter((element) => element.matches('[role="status"],[role="alert"]') || /^(?:发送成功|分享成功|发送失败|分享失败)[！!。]?$/.test(element.textContent?.trim() ?? "")).map((element) => element.textContent ?? "");
-        if (feedback.some((text) => /发送失败|分享失败/.test(text))) return "failure";
-        if (feedback.some((text) => /发送成功|分享成功|已发送/.test(text))) return "success";
-        return null;
+      function acknowledgement(elements) {
+        let success = false;
+        for (const element of elements) {
+          const text = element.textContent?.trim() ?? "";
+          if (!text || initialStatuses.get(element) === element.textContent) continue;
+          if (/发送失败|分享失败/.test(text)) return "failure";
+          if (/^(?:发送成功|分享成功|已发送)[！!。]?$/.test(text)) success = true;
+        }
+        return success ? "success" : null;
       }
-      function settleSend() {
+      function observeReceipts(records) {
+        const changed = /* @__PURE__ */ new Set();
+        let panelChanged = false;
+        for (const record of records) {
+          const target = record.target instanceof Element ? record.target : record.target.parentElement;
+          const feedback = target?.closest(FEEDBACK_SELECTOR);
+          if (feedback) changed.add(feedback);
+          if (panel?.contains(record.target)) panelChanged = true;
+          for (const node of record.addedNodes) {
+            if (!(node instanceof HTMLElement)) continue;
+            if (node.matches(FEEDBACK_SELECTOR)) changed.add(node);
+            for (const child of node.querySelectorAll(FEEDBACK_SELECTOR)) changed.add(child);
+          }
+        }
+        const result = acknowledgement(changed);
+        if (result && receipt !== "failure") receipt = result;
+        if (extending && (result || panelChanged)) settleSend();
+      }
+      function settleSend(expired = false) {
         if (finished || !waiting) return;
-        waiting = false;
-        const result = acknowledgement();
+        const result = receipt ?? acknowledgement(document.querySelectorAll(FEEDBACK_SELECTOR));
         const livePanel = findSharePanel();
         const contacts = livePanel ? findRecentContacts(livePanel, Number.MAX_SAFE_INTEGER) : [];
         if (batch.size > 1 && result === "failure") ambiguousFailure = true;
@@ -794,6 +828,18 @@
           const contact = exactContact(contacts, id, resolvedAccounts.get(id), verifiedIds, verifiedUserIds);
           if (batch.size === 1 && result === "success" || hasSharedLabel(contact?.sendButton ?? null) || !button.isConnected && hasSharedLabel(button)) confirm(id);
         }
+        const unresolved = [...batch.keys()].some((id) => !confirmedIds.has(id) && !failedIds.has(id));
+        if (unresolved && !expired && !ambiguousFailure) {
+          if (!extending) {
+            extending = true;
+            settleTimer = window.setTimeout(() => settleSend(true), RECEIPT_TIMEOUT_MS - SEND_SETTLE_MS);
+          }
+          return;
+        }
+        window.clearTimeout(settleTimer);
+        waiting = false;
+        extending = false;
+        receipt = null;
         batch.clear();
         if (!pending.size) {
           finishSummary();
@@ -854,7 +900,7 @@
         send.click();
         const changes = observer.takeRecords();
         if (changes.some((change) => !currentPanel.contains(change.target))) {
-          const result = acknowledgement();
+          const result = acknowledgement(document.querySelectorAll(FEEDBACK_SELECTOR));
           if (result === "failure") recordFailure(id, "抖音拒绝发送");
           if (result === "success") confirm(id);
           snapshot();
@@ -951,7 +997,7 @@
       document.addEventListener("pointerdown", cancel, true);
       document.addEventListener("touchstart", cancel, { capture: true, passive: true });
       document.documentElement.classList.add(PENDING_CLASS);
-      observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled", "aria-disabled", "hidden", "data-douyin-id", "data-userid", "href", "data-sec-uid"] });
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled", "aria-disabled", "hidden", "data-douyin-id", "data-userid", "href", "data-sec-uid", "data-yoko-native-notice"] });
       try {
         openSharePanel(share);
         processPanel();
