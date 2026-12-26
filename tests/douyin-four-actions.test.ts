@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { formatCount, parseCount } from "../scripts/douyin-four-actions/src/count";
 import { findActions, installFor, isSameVideo } from "../scripts/douyin-four-actions/src/index";
 import { findRecentContacts } from "../scripts/douyin-four-actions/src/recent-share";
@@ -314,8 +314,17 @@ describe("Douyin action bar integration", () => {
     expect(button.disabled).toBe(false);
   });
 
-  it("auto-sends only to a configured Douyin ID present in the native share panel", async () => {
+  it.each([
+    ["sliderVideo", "/a.mp4?sign=old", "/b.mp4?sign=old", "/a.mp4?sign=new"],
+    ["feed-active-video", "/play?video_id=11&token=a", "/play?video_id=22&token=a", "/play?video_id=11&token=b"],
+    ["sliderVideo", "blob:first", "blob:second", "blob:revisit"],
+  ])("sends once to the configured ID and restores completion on returning to %s: %s", async (container, first, second, revisit) => {
     const setTimeoutSpy = vi.spyOn(window, "setTimeout");
+    const originalUrl = location.href;
+    onTestFinished(() => {
+      setTimeoutSpy.mockRestore();
+      if (location.href !== originalUrl) history.replaceState(null, "", originalUrl);
+    });
     const values = new Map<string, string>([["yoko-douyin-four-actions-share-ids", "unique_88"]]);
     Object.defineProperty(window, "localStorage", {
       configurable: true,
@@ -325,13 +334,15 @@ describe("Douyin action bar integration", () => {
         removeItem: (key: string) => values.delete(key),
       },
     });
-    document.body.innerHTML = `
-      <div data-e2e="feed-active-video"><div class="bar">
+    const render = (source: string) => `
+      <div data-e2e="${container}"><video src="${source}"></video><div class="bar">
         <div tabindex="0"><div data-e2e="video-player-digg">9</div></div>
         <div data-e2e="video-player-collect">9</div>
         <div><div data-e2e="video-player-share">9</div></div>
       </div></div>
     `;
+    if (first.startsWith("blob:")) history.replaceState(null, "", "?modal_id=123");
+    document.body.innerHTML = render(first);
     let sends = 0;
     document.querySelector('[data-e2e="video-player-share"]')!.addEventListener("mouseover", () => {
       const panel = document.createElement("div");
@@ -358,7 +369,18 @@ describe("Douyin action bar integration", () => {
     expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 1500);
     expect(document.getElementById("yoko-douyin-four-actions-settings")?.shadowRoot?.querySelector(".notice [role='status']")?.textContent)
       .toBe("四连成功");
+    if (second.startsWith("blob:")) history.replaceState(null, "", "?modal_id=456");
+    document.querySelector("video")!.src = second;
+    installFor(findActions(document)!);
+    expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(false);
+    if (revisit.startsWith("blob:")) history.replaceState(null, "", "?modal_id=123");
+    document.querySelector("video")!.src = revisit;
+    installFor(findActions(document)!);
     expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(true);
+    document.body.innerHTML = render(revisit);
+    installFor(findActions(document)!);
+    expect(document.querySelector(".yoko-douyin-four-actions--active")?.getAttribute("aria-label")).toContain("已确认分享成功");
+    expect(sends).toBe(1);
   });
 
   it("cancels pending sharing on user navigation without showing progress notices", async () => {
