@@ -64,6 +64,38 @@ describe("recent share friends", () => {
 });
 
 describe("Douyin action bar integration", () => {
+  it.each(["data-aweme-id", "data-video-id", "data-item-id", "src"])("resets a reused profile video when %s changes", (attribute) => {
+    document.body.innerHTML = `<div data-e2e="sliderVideo"><video></video><div><div><div data-e2e="video-player-digg">9</div></div></div></div>`;
+    const root = document.querySelector<HTMLElement>('[data-e2e="sliderVideo"]')!;
+    const target = attribute === "src" ? root.querySelector("video")! : root;
+    target.setAttribute(attribute, "first");
+    const actions = findActions(document)!;
+    installFor(actions);
+    const button = document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!;
+    button.classList.add("yoko-douyin-four-actions--active");
+    target.setAttribute(attribute, "second");
+    installFor(actions);
+    expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(false);
+  });
+
+  it("clears the previous video's active state when the action bar is reused", () => {
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video"><div class="bar">
+        <div tabindex="0"><div data-e2e="video-player-digg">9</div></div>
+      </div></div>
+      <div data-e2e="feed-active-video"></div>
+    `;
+    const firstActions = findActions(document)!;
+    installFor(firstActions);
+    const button = document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!;
+    button.classList.add("yoko-douyin-four-actions--active");
+    const nextVideo = document.querySelectorAll<HTMLElement>("[data-e2e='feed-active-video']")[1]!;
+    nextVideo.append(firstActions.like.parentElement!.parentElement!);
+    installFor(firstActions);
+    expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(false);
+    expect(button.classList.contains("yoko-douyin-four-actions--partial")).toBe(false);
+  });
+
   it("keeps the share transaction on the same active video when its like control rerenders", () => {
     document.body.innerHTML = `
       <div data-e2e="feed-active-video"><div class="bar">
@@ -283,6 +315,7 @@ describe("Douyin action bar integration", () => {
   });
 
   it("auto-sends only to a configured Douyin ID present in the native share panel", async () => {
+    const setTimeoutSpy = vi.spyOn(window, "setTimeout");
     const values = new Map<string, string>([["yoko-douyin-four-actions-share-ids", "unique_88"]]);
     Object.defineProperty(window, "localStorage", {
       configurable: true,
@@ -300,7 +333,7 @@ describe("Douyin action bar integration", () => {
       </div></div>
     `;
     let sends = 0;
-    document.querySelector('[data-e2e="video-player-share"]')!.addEventListener("click", () => {
+    document.querySelector('[data-e2e="video-player-share"]')!.addEventListener("mouseover", () => {
       const panel = document.createElement("div");
       panel.dataset["e2e"] = "video-share-container";
       panel.innerHTML = `
@@ -322,6 +355,7 @@ describe("Douyin action bar integration", () => {
     button.click();
     await vi.waitFor(() => expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(true));
     expect(sends).toBe(1);
+    expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 1500);
     expect(document.getElementById("yoko-douyin-four-actions-settings")?.shadowRoot?.querySelector(".notice [role='status']")?.textContent)
       .toContain("unique_88");
     expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(true);
@@ -344,7 +378,7 @@ describe("Douyin action bar integration", () => {
     const sends = vi.fn();
     send.addEventListener("click", sends);
     panel.querySelector('[aria-label="关闭"]')!.addEventListener("click", () => panel.remove());
-    document.querySelector('[data-e2e="video-player-share"]')!.addEventListener("click", () => document.body.append(panel));
+    document.querySelector('[data-e2e="video-player-share"]')!.addEventListener("mouseover", () => document.body.append(panel));
     installFor(findActions(document)!);
     const button = document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!;
     button.click();

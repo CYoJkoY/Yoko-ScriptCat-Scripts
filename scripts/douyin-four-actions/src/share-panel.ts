@@ -34,5 +34,4 @@ export function openSharePanel(share: HTMLElement): void {
   if (typeof PointerEvent !== "undefined") target.dispatchEvent(new PointerEvent("pointerover", { ...init, pointerType: "mouse" }));
   target.dispatchEvent(new MouseEvent("mouseover", init));
   target.dispatchEvent(new MouseEvent("mouseenter", { ...init, bubbles: false }));
-  if (!findSharePanel()) share.click();
 }

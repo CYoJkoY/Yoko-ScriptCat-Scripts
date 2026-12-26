@@ -59,7 +59,7 @@ function fixture(ids = ["unique_88"], feedback = "分享成功") {
   close.setAttribute("aria-label", "关闭");
   close.addEventListener("click", () => panel.remove());
   panel.append(close);
-  share.addEventListener("click", () => document.body.append(panel));
+  share.addEventListener("mouseover", () => document.body.append(panel));
   return { share, panel, send: sends[0], sendClick, selections };
 }
 
@@ -126,7 +126,7 @@ describe("background native sharing", () => {
     });
     panel.querySelector("button")!.addEventListener("click", send);
     document.body.append(share);
-    share.addEventListener("click", () => document.body.append(panel));
+    share.addEventListener("mouseover", () => document.body.append(panel));
     const pending = autoShare(share, ["friend_0"], controller.signal, () => true);
     await vi.advanceTimersByTimeAsync(16_000);
     expect((await pending).status).toBe(replaced ? "failed" : "sent");
@@ -151,6 +151,16 @@ describe("background native sharing", () => {
     expect(result.status).toBe("skipped");
     expect(panel.isConnected).toBe(false);
     expect(sendClick).not.toHaveBeenCalled();
+  });
+
+  it("never clicks the share control to open the panel", async () => {
+    const share = document.createElement("button");
+    document.body.append(share);
+    const click = vi.spyOn(share, "click");
+    const pending = autoShare(share, ["unique_88"], controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect((await pending).status).toBe("failed");
+    expect(click).not.toHaveBeenCalled();
   });
 
   it("hides before opening, sends once, confirms feedback, closes and clears the timer", async () => {
@@ -287,7 +297,10 @@ describe("background native sharing", () => {
 
   it("cleans up if opening the native panel throws", async () => {
     const { share } = fixture();
-    vi.spyOn(share, "click").mockImplementation(() => { throw new Error("unavailable"); });
+    vi.spyOn(share, "dispatchEvent").mockImplementation((event) => {
+      if (event.type === "mouseover") throw new Error("unavailable");
+      return true;
+    });
     expect((await autoShare(share, ["unique_88"], controller.signal, () => true)).status).toBe("failed");
     expect(document.documentElement.classList.contains("yoko-douyin-background-share")).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
