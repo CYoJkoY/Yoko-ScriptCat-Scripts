@@ -102,6 +102,9 @@ export function ensureShareSettings(): ShadowRoot {
       .feedback{color:#ffd76e;min-height:21px}
       .notice{position:fixed;top:16px;right:16px;z-index:2147483647;width:340px;max-width:calc(100vw - 32px);padding:12px 14px;border:1px solid #50515c;border-radius:10px;background:#24252f;color:#fff;box-shadow:0 3px 16px #0006;transform:translateX(calc(100% + 24px));opacity:0;visibility:hidden;pointer-events:none;transition:transform 240ms cubic-bezier(.2,.8,.2,1),opacity 180ms ease,visibility 0s linear 240ms}
       .notice.visible{transform:translateX(0);opacity:1;visibility:visible;pointer-events:auto;transition-delay:0s}
+      .notice[popover]{margin:0;bottom:auto;left:auto;transition-property:transform,opacity,visibility,display,overlay;transition-duration:240ms,180ms,0s,240ms,240ms;transition-delay:0s,0s,240ms,0s,0s;transition-behavior:allow-discrete}
+      .notice[popover].visible{transition-delay:0s}
+      @starting-style{.notice[popover].visible{transform:translateX(calc(100% + 24px));opacity:0}}
       @media(prefers-reduced-motion:reduce){.notice{transition:none}}
       .notice p{margin:0 0 8px;color:inherit}
       .notice button{padding:4px 9px;margin-right:6px}
@@ -183,6 +186,7 @@ export function ensureShareSettings(): ShadowRoot {
   root.querySelector(".open-settings")!.addEventListener("click", open);
   root.querySelector(".cancel-settings")!.addEventListener("click", close);
   const notice = root.querySelector<HTMLElement>(".notice")!;
+  if (typeof notice.showPopover === "function") notice.popover = "manual";
   root.querySelector(".dismiss")!.addEventListener("click", () => hideShareNotice(notice));
   overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
   overlay.addEventListener("keydown", (event) => {
@@ -223,12 +227,14 @@ function hideShareNotice(notice: HTMLElement): void {
   window.clearTimeout(noticeTimer);
   notice.classList.remove("visible");
   notice.setAttribute("aria-hidden", "true");
+  if (notice.popover) notice.hidePopover();
 }
 
 export function showShareNotice(message: string, cancel?: () => void, duration = 0): void {
   const root = ensureShareSettings();
   window.clearTimeout(noticeTimer);
   const notice = root.querySelector<HTMLElement>(".notice")!;
+  if (notice.popover && !notice.matches(":popover-open")) notice.showPopover();
   notice.classList.add("visible");
   notice.setAttribute("aria-hidden", "false");
   if (duration) noticeTimer = window.setTimeout(() => hideShareNotice(notice), duration);
