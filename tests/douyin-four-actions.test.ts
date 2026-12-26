@@ -369,6 +369,7 @@ describe("Douyin action bar integration", () => {
     expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 1500);
     expect(document.getElementById("yoko-douyin-four-actions-settings")?.shadowRoot?.querySelector(".notice [role='status']")?.textContent)
       .toBe("四连成功");
+    expect([...values.keys()].filter(key => key.startsWith("yoko-douyin-four-actions-completed:"))).toHaveLength(1);
     if (second.startsWith("blob:")) history.replaceState(null, "", "?modal_id=456");
     document.querySelector("video")!.src = second;
     installFor(findActions(document)!);
@@ -380,7 +381,55 @@ describe("Douyin action bar integration", () => {
     document.body.innerHTML = render(revisit);
     installFor(findActions(document)!);
     expect(document.querySelector(".yoko-douyin-four-actions--active")?.getAttribute("aria-label")).toContain("已确认分享成功");
+    document.body.replaceChildren();
+    vi.resetModules();
+    const fresh = await import("../scripts/douyin-four-actions/src/index");
+    document.body.innerHTML = render(revisit);
+    fresh.installFor(fresh.findActions(document)!);
+    expect(document.querySelector(".yoko-douyin-four-actions--active")).not.toBeNull();
+    if (second.startsWith("blob:")) history.replaceState(null, "", "?modal_id=456");
+    document.body.innerHTML = render(second);
+    fresh.installFor(fresh.findActions(document)!);
+    expect(document.querySelector(".yoko-douyin-four-actions--active")).toBeNull();
     expect(sends).toBe(1);
+  });
+
+  it("restores a completed video from browser storage without affecting another video", () => {
+    const values = new Map<string, string>([
+      ["yoko-douyin-four-actions-completed:video:persisted-video", "1"],
+    ]);
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+      },
+    });
+    document.body.innerHTML = `
+      <div data-e2e="feed-active-video" data-aweme-id="persisted-video"><div class="bar">
+        <div><div data-e2e="video-player-digg">9</div></div>
+        <div data-e2e="video-player-collect">9</div>
+        <div><div data-e2e="video-player-share">9</div></div>
+      </div></div>
+    `;
+    installFor(findActions(document)!);
+    const button = document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!;
+    expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(true);
+
+    document.querySelector<HTMLElement>('[data-e2e="feed-active-video"]')!.setAttribute("data-aweme-id", "new-video");
+    installFor(findActions(document)!);
+    expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(false);
+    document.querySelector('[data-e2e="feed-active-video"]')!.removeAttribute("data-aweme-id");
+    document.body.insertAdjacentHTML("afterbegin", '<div data-aweme-id="persisted-video"></div>');
+    installFor(findActions(document)!);
+    expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(false);
+    const originalUrl = location.href;
+    onTestFinished(() => history.replaceState(null, "", originalUrl));
+    history.replaceState(null, "", "?modal_id=persisted-video");
+    button.closest('[data-e2e="feed-active-video"]')!.insertAdjacentHTML("afterbegin", '<video src="/play?aweme_id=new-video"></video>');
+    installFor(findActions(document)!);
+    expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(false);
   });
 
   it("cancels pending sharing on user navigation without showing progress notices", async () => {
