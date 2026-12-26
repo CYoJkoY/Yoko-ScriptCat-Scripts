@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.7.0
+// @version      1.7.1
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示点赞、收藏、分享计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
@@ -179,7 +179,6 @@
     if (typeof PointerEvent !== "undefined") target.dispatchEvent(new PointerEvent("pointerover", { ...init, pointerType: "mouse" }));
     target.dispatchEvent(new MouseEvent("mouseover", init));
     target.dispatchEvent(new MouseEvent("mouseenter", { ...init, bubbles: false }));
-    if (!findSharePanel()) share.click();
   }
 
   // scripts/douyin-four-actions/src/recent-share.ts
@@ -914,7 +913,8 @@
   };
   var actionNames = Object.keys(LABELS);
   var countedActions = ["like", "favorite", "share"];
-  var completedVideos = /* @__PURE__ */ new WeakSet();
+  var completedVideos = /* @__PURE__ */ new Set();
+  var buttonVideos = /* @__PURE__ */ new WeakMap();
   var sharing = null;
   var ACTIVE_VIDEO_SELECTOR = '[data-e2e="feed-active-video"], [data-e2e="sliderVideo"]';
   var COUNT_SELECTOR = '[data-e2e*="count" i],[class*="count" i]';
@@ -1080,9 +1080,21 @@
     (document.head ?? document.documentElement).append(style);
   }
   function nearestVideoRoot(element) {
-    return element.closest(
+    return element.closest(ACTIVE_VIDEO_SELECTOR) ?? element.parentElement?.closest(
       '[data-e2e*="video"],[data-e2e*="Video"],article,[class*="video-info"],[class*="VideoInfo"]'
     ) ?? element.parentElement ?? element;
+  }
+  function videoIdentity(element) {
+    const root = nearestVideoRoot(element);
+    for (const attribute of ["data-aweme-id", "data-video-id", "data-item-id"]) {
+      const value = root.getAttribute(attribute) ?? root.querySelector(`[${attribute}]`)?.getAttribute(attribute);
+      if (value) return `${attribute}:${value}`;
+    }
+    const source = root.querySelector("video")?.getAttribute("src") ?? root.querySelector("video source")?.getAttribute("src");
+    if (source) return `source:${source}`;
+    const url = new URL(location.href);
+    const id = url.searchParams.get("modal_id") ?? url.pathname.match(/\/video\/(\d+)/)?.[1];
+    return id ? `video:${id}` : root;
   }
   function updateCount(button, actions) {
     const counts = countedActions.map((action) => {
@@ -1103,7 +1115,15 @@
     const actionBar = likeWrapper?.parentElement;
     if (!likeWrapper || !actionBar) return;
     const existing = actionBar.querySelector(`.${BUTTON_CLASS}`);
+    const videoRoot = videoIdentity(like);
     if (existing) {
+      if (buttonVideos.get(existing) !== videoRoot) {
+        existing.classList.remove(ACTIVE_CLASS, `${BUTTON_CLASS}--partial`);
+        existing.title = "一键点赞、推荐、收藏、分享";
+        existing.setAttribute("aria-label", "一键四连：点赞、推荐、收藏、分享");
+        if (completedVideos.has(videoRoot)) existing.classList.add(ACTIVE_CLASS);
+        buttonVideos.set(existing, videoRoot);
+      }
       updateCount(existing, actions);
       return;
     }
@@ -1117,11 +1137,12 @@
     const count = document.createElement("span");
     count.className = `${BUTTON_CLASS}__count`;
     button.append(count);
-    const videoRoot = nearestVideoRoot(like);
+    buttonVideos.set(button, videoRoot);
     if (completedVideos.has(videoRoot)) button.classList.add(ACTIVE_CLASS);
     button.addEventListener("click", async () => {
       if (sharing) return;
       const currentActions = findActions(document) ?? actions;
+      const currentVideo = videoIdentity(currentActions.like);
       const originalVideo = currentActions.like.closest(ACTIVE_VIDEO_SELECTOR);
       let recommendTriggered = false;
       for (const action of actionNames) {
@@ -1147,7 +1168,10 @@
           currentActions.share,
           readShareIds(),
           controller.signal,
-          () => isSameVideo(findActions(document)?.like, originalVideo),
+          () => {
+            const currentLike = findActions(document)?.like;
+            return isSameVideo(currentLike, originalVideo) && !!currentLike && videoIdentity(currentLike) === currentVideo;
+          },
           () => findActions(document)?.share
         ) : { status: "failed", message: "未找到当前视频的分享按钮，请稍后重试。" };
       } catch {
@@ -1157,9 +1181,11 @@
         button.disabled = false;
         button.removeAttribute("aria-busy");
       }
-      showShareNotice(result.message, void 0, result.status === "sent" ? 2e3 : 8e3);
+      showShareNotice(result.message, void 0, 1500);
+      const latestLike = findActions(document)?.like;
+      if (!latestLike || videoIdentity(latestLike) !== currentVideo) return;
       if (recommendTriggered && result.status === "sent") {
-        completedVideos.add(videoRoot);
+        completedVideos.add(currentVideo);
         button.classList.remove(`${BUTTON_CLASS}--partial`);
         button.classList.add(ACTIVE_CLASS);
         button.title = "已执行点赞、P键推荐、收藏；抖音已确认分享成功";
@@ -1187,8 +1213,10 @@
       subtree: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ["aria-hidden", "aria-label", "class", "data-e2e", "hidden", "style", "title"]
+      attributeFilter: ["aria-hidden", "aria-label", "class", "data-e2e", "hidden", "style", "title", "src", "data-aweme-id", "data-video-id", "data-item-id"]
     });
+    window.addEventListener("popstate", scan);
+    document.addEventListener("loadedmetadata", scan, true);
   }
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", start, { once: true });
