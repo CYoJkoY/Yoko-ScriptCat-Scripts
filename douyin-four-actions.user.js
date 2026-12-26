@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.7.8
+// @version      1.7.9
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示点赞、收藏、分享计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
@@ -342,6 +342,7 @@
   var NATIVE_NOTICE_STYLE_ID = "yoko-douyin-native-notice-style";
   var NATIVE_NOTICE_SELECTOR = '[role="status"],[role="alert"],[class*="toast" i],[data-e2e*="toast" i]';
   var noticeTimer = 0;
+  var noticeCheckTimer = 0;
   var nativeNoticeObserver;
   var nativeNoticePattern = /^(?:收藏成功|已收藏|取消收藏成功|分享成功|已分享|分享失败|发送成功|发送失败)(?:[！!。]|$)/;
   function hideNativeNotice(element, allowLeafFallback = false) {
@@ -523,6 +524,11 @@
     root.querySelector(".cancel-settings").addEventListener("click", close);
     const notice = root.querySelector(".notice");
     if (root !== host && typeof notice.showPopover === "function") notice.setAttribute("popover", "manual");
+    notice.addEventListener("toggle", () => {
+      if (notice.classList.contains("visible") && notice.hasAttribute("popover") && !notice.matches(":popover-open")) {
+        notice.removeAttribute("popover");
+      }
+    });
     root.querySelector(".dismiss").addEventListener("click", () => hideShareNotice(notice));
     overlay.addEventListener("click", (event) => {
       if (event.target === overlay) close();
@@ -562,7 +568,9 @@
   }
   function hideShareNotice(notice) {
     window.clearTimeout(noticeTimer);
+    window.clearTimeout(noticeCheckTimer);
     notice.classList.remove("visible");
+    notice.removeAttribute("style");
     notice.setAttribute("aria-hidden", "true");
     if (notice.hasAttribute("popover")) {
       try {
@@ -582,19 +590,43 @@
       notice.removeAttribute("popover");
     }
   }
-  function showShareNotice(message, cancel, duration = 0) {
+  function presentNotice(message, cancel) {
     const root = ensureShareSettings();
-    window.clearTimeout(noticeTimer);
     const notice = root.querySelector(".notice");
-    openShareNotice(notice);
-    notice.classList.add("visible");
-    notice.setAttribute("aria-hidden", "false");
-    if (duration) noticeTimer = window.setTimeout(() => hideShareNotice(notice), duration);
     const status = root.querySelector(".notice [role='status']");
     if (status.textContent !== message) status.textContent = message;
     const cancelButton = root.querySelector(".cancel-share");
     cancelButton.hidden = cancel === void 0;
     cancelButton.onclick = cancel ?? null;
+    openShareNotice(notice);
+    notice.classList.add("visible");
+    notice.setAttribute("aria-hidden", "false");
+    return notice;
+  }
+  function visibleAtTopRight(notice) {
+    const rect = notice.getBoundingClientRect();
+    if (!rect.width || !rect.height || rect.top < 0 || rect.top > 32 || Math.abs(innerWidth - rect.right) > 32) return false;
+    if (notice.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return false;
+    const hit = document.elementFromPoint(rect.left + 12, rect.top + 12);
+    return hit?.id === HOST_ID || notice.contains(hit);
+  }
+  function showShareNotice(message, cancel, duration = 0) {
+    window.clearTimeout(noticeTimer);
+    window.clearTimeout(noticeCheckTimer);
+    let notice = presentNotice(message, cancel);
+    noticeCheckTimer = window.setTimeout(() => {
+      if (!notice.isConnected) {
+        notice = presentNotice(message, cancel);
+        return;
+      }
+      if (!visibleAtTopRight(notice)) {
+        notice.removeAttribute("popover");
+        const host = document.getElementById(HOST_ID);
+        if (getComputedStyle(host).display === "none") host.style.setProperty("display", "contents", "important");
+        notice.style.cssText = "display:block!important;position:fixed!important;inset:16px 16px auto auto!important;margin:0!important;z-index:2147483647!important;transform:none!important;opacity:1!important;visibility:visible!important;background:#24252f;color:#fff;padding:12px 14px";
+      }
+    }, 300);
+    if (duration) noticeTimer = window.setTimeout(() => hideShareNotice(notice), duration);
   }
 
   // scripts/douyin-four-actions/src/auto-share.ts
@@ -818,23 +850,24 @@
         }
         return success ? "success" : null;
       }
-      function observeReceipts(records) {
+      function receiptFromChanges(records) {
         const changed = /* @__PURE__ */ new Set();
-        let panelChanged = false;
         for (const record of records) {
           const target = record.target instanceof Element ? record.target : record.target.parentElement;
           const feedback = target?.closest(FEEDBACK_SELECTOR);
           if (feedback) changed.add(feedback);
-          if (panel?.contains(record.target)) panelChanged = true;
           for (const node of record.addedNodes) {
             if (!(node instanceof HTMLElement)) continue;
             if (node.matches(FEEDBACK_SELECTOR)) changed.add(node);
             for (const child of node.querySelectorAll(FEEDBACK_SELECTOR)) changed.add(child);
           }
         }
-        const result = acknowledgement(changed);
+        return acknowledgement(changed);
+      }
+      function observeReceipts(records) {
+        const result = receiptFromChanges(records);
         if (result && receipt !== "failure") receipt = result;
-        if (extending && (result || panelChanged)) settleSend();
+        if (extending && (result || records.some((record) => panel?.contains(record.target)))) settleSend();
       }
       function settleSend(expired = false) {
         if (finished || !waiting) return;
@@ -923,7 +956,7 @@
         send.click();
         const changes = observer.takeRecords();
         if (changes.some((change) => !currentPanel.contains(change.target))) {
-          const result = acknowledgement(document.querySelectorAll(FEEDBACK_SELECTOR));
+          const result = receiptFromChanges(changes);
           if (result === "failure") recordFailure(id, "抖音拒绝发送");
           if (result === "success") confirm(id);
           snapshot();
@@ -1204,7 +1237,7 @@
     .${BUTTON_CLASS}--active{color:#fff;filter:brightness(1.2)}
     .${BUTTON_CLASS}--active .${BUTTON_CLASS}__icon{filter:drop-shadow(0 0 4px #fff)}
     .${BUTTON_CLASS}--partial{color:#ffd76e}
-    .${BUTTON_CLASS}--partial .${BUTTON_CLASS}__icon{filter:drop-shadow(0 0 3px #ffd76e)}
+    .${BUTTON_CLASS}--partial .${BUTTON_CLASS}__icon{opacity:.65;filter:none}
     .${BUTTON_CLASS}:focus-visible{outline:2px solid #fff;outline-offset:3px;border-radius:4px}
   `;
     (document.head ?? document.documentElement).append(style);
