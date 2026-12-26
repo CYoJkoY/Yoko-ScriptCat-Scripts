@@ -405,9 +405,9 @@ function installFor(actions: ActionElements): void {
     const latestLike = findActions(document)?.like;
     if (!latestLike || videoIdentity(latestLike) !== currentVideo) return;
     if (recommendTriggered && result.status === "sent") {
-      showShareNotice("四连成功", undefined, 1500);
       persistCompletedVideo(currentVideo);
       markCompleted(button);
+      showShareNotice("四连成功", undefined, 1500);
     } else {
       button.classList.remove(ACTIVE_CLASS);
       button.classList.add(`${BUTTON_CLASS}--partial`);
