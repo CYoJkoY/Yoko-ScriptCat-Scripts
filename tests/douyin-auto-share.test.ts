@@ -84,11 +84,31 @@ describe("background native sharing", () => {
     const notice = ensureShareSettings().querySelector<HTMLElement>(".notice")!;
     showShareNotice("完成", undefined, 2000);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(notice.hidden).toBe(true);
+    expect(notice.classList.contains("visible")).toBe(false);
     showShareNotice("未确认", undefined, 8000);
     showShareNotice("正在分享", vi.fn());
     await vi.advanceTimersByTimeAsync(8000);
-    expect(notice.hidden).toBe(false);
+    expect(notice.classList.contains("visible")).toBe(true);
+    expect(notice.querySelector('[role="status"]')?.textContent).toBe("正在分享");
+  });
+
+  it("replaces native action notices with one right-side drawer", async () => {
+    const root = ensureShareSettings();
+    const notice = root.querySelector<HTMLElement>(".notice")!;
+    const native = document.createElement("div");
+    native.setAttribute("role", "status");
+    native.textContent = "收藏成功";
+    document.body.append(native);
+    await Promise.resolve();
+    expect(native.hasAttribute("data-yoko-native-notice")).toBe(true);
+    expect(notice.classList.contains("visible")).toBe(true);
+    expect(notice.querySelector('[role="status"]')?.textContent).toBe("收藏成功");
+    native.textContent = "分享成功";
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(notice.querySelector('[role="status"]')?.textContent).toBe("分享成功");
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(notice.classList.contains("visible")).toBe(false);
   });
 
   it.each(["分享成功", "分享失败"])("does not attribute delayed global %s to every friend", async (feedback) => {

@@ -1,6 +1,52 @@
 const SETTINGS_KEY = "yoko-douyin-four-actions-share-ids";
 const HOST_ID = "yoko-douyin-four-actions-settings";
 let noticeTimer = 0;
+let nativeNoticeObserver: MutationObserver | undefined;
+
+const nativeNoticePattern = /^(?:收藏成功|已收藏|取消收藏成功|分享成功|已分享|分享失败|发送成功|发送失败)(?:[！!。]|$)/;
+
+function hideNativeNotice(element: HTMLElement): void {
+  const text = element.textContent?.trim() ?? "";
+  if (!text || text.length > 80 || !nativeNoticePattern.test(text)) return;
+  let target = element.closest<HTMLElement>('[role="status"],[role="alert"],[class*="toast" i],[data-e2e*="toast" i]');
+  if (!target) {
+    let ancestor: HTMLElement | null = element;
+    for (let depth = 0; ancestor && ancestor !== document.body && depth < 5; depth++, ancestor = ancestor.parentElement) {
+      const bounds = ancestor.getBoundingClientRect();
+      if (["fixed", "absolute"].includes(getComputedStyle(ancestor).position)
+        && bounds.width >= 80 && bounds.width <= 600 && bounds.height >= 20 && bounds.height <= 160) {
+        target = ancestor;
+        break;
+      }
+    }
+  }
+  if (!target) return;
+  const backgroundSharing = document.documentElement.classList.contains("yoko-douyin-background-share");
+  if (target.hasAttribute("data-yoko-native-notice")) {
+    if (!backgroundSharing) showShareNotice(text, undefined, 1500);
+    return;
+  }
+  target.setAttribute("data-yoko-native-notice", "");
+  if (!backgroundSharing) showShareNotice(text, undefined, 1500);
+}
+
+function observeNativeNotices(): void {
+  if (nativeNoticeObserver || !document.body) return;
+  nativeNoticeObserver = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.type === "characterData" && record.target.parentElement) hideNativeNotice(record.target.parentElement);
+      if (record.type === "childList" && record.target instanceof HTMLElement) hideNativeNotice(record.target);
+      for (const node of record.addedNodes) {
+        if (!(node instanceof HTMLElement)) continue;
+        hideNativeNotice(node);
+        for (const child of node.querySelectorAll<HTMLElement>('[role="status"],[role="alert"],[class*="toast" i],[data-e2e*="toast" i]')) {
+          hideNativeNotice(child);
+        }
+      }
+    }
+  });
+  nativeNoticeObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+}
 
 function parseIds(value: string): string[] {
   return [...new Set(value.split(/[\s,，;；]+/)
@@ -27,6 +73,7 @@ export function ensureShareSettings(): ShadowRoot {
       :host{all:initial;color-scheme:dark;font:14px/1.5 system-ui,sans-serif;color:#f5f5f7}
       *,*::before,*::after{box-sizing:border-box}
       [hidden]{display:none!important}
+      [data-yoko-native-notice]{visibility:hidden!important;pointer-events:none!important}
       button,input{font:inherit}
       button{cursor:pointer;border:1px solid #50515c;border-radius:8px;padding:8px 12px;background:#30313b;color:#fff}
       button:focus-visible,input:focus-visible{outline:2px solid #25f4ee;outline-offset:3px}
@@ -49,14 +96,16 @@ export function ensureShareSettings(): ShadowRoot {
       .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
       .primary{background:#fe2c55;border-color:#fe2c55;font-weight:600}
       .feedback{color:#ffd76e;min-height:21px}
-      .notice{position:fixed;left:16px;bottom:72px;z-index:2147483646;width:340px;max-width:calc(100vw - 32px);padding:12px 14px;border:1px solid #50515c;border-radius:10px;background:#24252f;color:#fff;box-shadow:0 3px 16px #0006}
+      .notice{position:fixed;top:16px;right:16px;z-index:2147483647;width:340px;max-width:calc(100vw - 32px);padding:12px 14px;border:1px solid #50515c;border-radius:10px;background:#24252f;color:#fff;box-shadow:0 3px 16px #0006;transform:translateX(calc(100% + 24px));opacity:0;visibility:hidden;pointer-events:none;transition:transform 240ms cubic-bezier(.2,.8,.2,1),opacity 180ms ease,visibility 0s linear 240ms}
+      .notice.visible{transform:translateX(0);opacity:1;visibility:visible;pointer-events:auto;transition-delay:0s}
+      @media(prefers-reduced-motion:reduce){.notice{transition:none}}
       .notice p{margin:0 0 8px;color:inherit}
       .notice button{padding:4px 9px;margin-right:6px}
     </style>
     <div class="drawer"><button class="launcher" type="button" aria-label="四连设置" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-dialog">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4l1 3 3 1 3 3-2 3 2 3-3 3-3 1-1 3h-4l-1-3-3-1-3-3 2-3-2-3 3-3 3-1zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8" fill-rule="evenodd"/></svg>
     </button></div>
-    <div class="notice" hidden>
+    <div class="notice" aria-hidden="true">
       <p role="status" aria-live="polite"></p>
       <button class="cancel-share" type="button" hidden>取消分享</button>
       <button class="open-settings" type="button">设置</button>
@@ -164,6 +213,7 @@ export function ensureShareSettings(): ShadowRoot {
     }
   });
   document.body.append(host);
+  observeNativeNotices();
   return root;
 }
 
@@ -171,8 +221,12 @@ export function showShareNotice(message: string, cancel?: () => void, duration =
   const root = ensureShareSettings();
   window.clearTimeout(noticeTimer);
   const notice = root.querySelector<HTMLElement>(".notice")!;
-  notice.hidden = false;
-  if (duration) noticeTimer = window.setTimeout(() => { notice.hidden = true; }, duration);
+  notice.classList.add("visible");
+  notice.setAttribute("aria-hidden", "false");
+  if (duration) noticeTimer = window.setTimeout(() => {
+    notice.classList.remove("visible");
+    notice.setAttribute("aria-hidden", "true");
+  }, duration);
   const status = root.querySelector<HTMLElement>(".notice [role='status']")!;
   if (status.textContent !== message) status.textContent = message;
   const cancelButton = root.querySelector<HTMLButtonElement>(".cancel-share")!;
