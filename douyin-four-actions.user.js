@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.7.3
+// @version      1.7.4
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示点赞、收藏、分享计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
@@ -748,13 +748,8 @@
     }
     if (!target && allowLeafFallback && element.children.length === 0 && element !== document.body) target = element;
     if (!target) return;
-    const backgroundSharing = document.documentElement.classList.contains("yoko-douyin-background-share");
-    if (target.hasAttribute("data-yoko-native-notice")) {
-      if (!backgroundSharing) showShareNotice(text, void 0, 1500);
-      return;
-    }
+    if (target.hasAttribute("data-yoko-native-notice")) return;
     target.setAttribute("data-yoko-native-notice", "");
-    if (!backgroundSharing) showShareNotice(text, void 0, 1500);
   }
   function installNativeNoticeStyle() {
     if (document.getElementById(NATIVE_NOTICE_STYLE_ID)) return;
@@ -938,7 +933,6 @@
       try {
         window.localStorage.setItem(SETTINGS_KEY, ids.join("\n"));
         close();
-        showShareNotice(ids.length ? "自动分享设置已保存，下次四连时生效。" : "自动分享已关闭，四连时不会弹出分享面板。");
       } catch {
         feedback.textContent = "保存失败，请检查浏览器的站点存储设置。";
       }
@@ -1223,7 +1217,6 @@
       button.setAttribute("aria-busy", "true");
       const controller = new AbortController();
       sharing = controller;
-      showShareNotice("正在后台匹配自动分享好友…", () => controller.abort());
       let result;
       try {
         result = currentActions.share ? await autoShare(
@@ -1243,10 +1236,10 @@
         button.disabled = false;
         button.removeAttribute("aria-busy");
       }
-      showShareNotice(result.message, void 0, 1500);
       const latestLike = findActions(document)?.like;
       if (!latestLike || videoIdentity(latestLike) !== currentVideo) return;
       if (recommendTriggered && result.status === "sent") {
+        showShareNotice("四连成功", void 0, 1500);
         completedVideos.add(currentVideo);
         button.classList.remove(`${BUTTON_CLASS}--partial`);
         button.classList.add(ACTIVE_CLASS);
