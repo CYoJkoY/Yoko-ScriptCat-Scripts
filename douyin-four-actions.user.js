@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.7.1
+// @version      1.7.2
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示点赞、收藏、分享计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
@@ -355,7 +355,7 @@
     if (document.getElementById(`${PENDING_CLASS}-style`)) return;
     const style = document.createElement("style");
     style.id = `${PENDING_CLASS}-style`;
-    style.textContent = `html.${PENDING_CLASS} ${PANEL_SELECTOR},html.${PENDING_CLASS} ${PANEL_SELECTOR} *,[${OWNED_ATTRIBUTE}],[${OWNED_ATTRIBUTE}] *{visibility:hidden!important;pointer-events:none!important}`;
+    style.textContent = `html.${PENDING_CLASS} ${PANEL_SELECTOR},html.${PENDING_CLASS} ${PANEL_SELECTOR} *,[${OWNED_ATTRIBUTE}],[${OWNED_ATTRIBUTE}] *{visibility:hidden!important;opacity:0!important;pointer-events:none!important}`;
     document.head.append(style);
     const reveal = (event) => {
       if (document.documentElement.classList.contains(PENDING_CLASS)) return;
@@ -413,7 +413,14 @@
       const initialStatuses = /* @__PURE__ */ new Map();
       const cursor = new ShareListCursor();
       const search = new ShareContactSearch();
-      const observer = new MutationObserver(processPanel);
+      const observer = new MutationObserver(() => {
+        const currentPanel = findSharePanel();
+        if (currentPanel && document.documentElement.classList.contains(PENDING_CLASS)) {
+          currentPanel.setAttribute(OWNED_ATTRIBUTE, "");
+          panel = currentPanel;
+        }
+        processPanel();
+      });
       const poll = window.setInterval(processPanel, POLL_INTERVAL_MS);
       let panel = null;
       const pending = new Set(ids);
@@ -479,7 +486,7 @@
         document.removeEventListener("wheel", cancel, true);
         document.removeEventListener("pointerdown", cancel, true);
         document.removeEventListener("touchstart", cancel, true);
-        panel ?? (panel = findSharePanel());
+        panel = findSharePanel() ?? panel;
         try {
           if (panel?.isConnected) {
             panel.setAttribute(OWNED_ATTRIBUTE, "");
@@ -725,6 +732,48 @@
   var SETTINGS_KEY = "yoko-douyin-four-actions-share-ids";
   var HOST_ID = "yoko-douyin-four-actions-settings";
   var noticeTimer = 0;
+  var nativeNoticeObserver;
+  var nativeNoticePattern = /^(?:收藏成功|已收藏|取消收藏成功|分享成功|已分享|分享失败|发送成功|发送失败)(?:[！!。]|$)/;
+  function hideNativeNotice(element) {
+    const text = element.textContent?.trim() ?? "";
+    if (!text || text.length > 80 || !nativeNoticePattern.test(text)) return;
+    let target = element.closest('[role="status"],[role="alert"],[class*="toast" i],[data-e2e*="toast" i]');
+    if (!target) {
+      let ancestor = element;
+      for (let depth = 0; ancestor && ancestor !== document.body && depth < 5; depth++, ancestor = ancestor.parentElement) {
+        const bounds = ancestor.getBoundingClientRect();
+        if (["fixed", "absolute"].includes(getComputedStyle(ancestor).position) && bounds.width >= 80 && bounds.width <= 600 && bounds.height >= 20 && bounds.height <= 160) {
+          target = ancestor;
+          break;
+        }
+      }
+    }
+    if (!target) return;
+    const backgroundSharing = document.documentElement.classList.contains("yoko-douyin-background-share");
+    if (target.hasAttribute("data-yoko-native-notice")) {
+      if (!backgroundSharing) showShareNotice(text, void 0, 1500);
+      return;
+    }
+    target.setAttribute("data-yoko-native-notice", "");
+    if (!backgroundSharing) showShareNotice(text, void 0, 1500);
+  }
+  function observeNativeNotices() {
+    if (nativeNoticeObserver || !document.body) return;
+    nativeNoticeObserver = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === "characterData" && record.target.parentElement) hideNativeNotice(record.target.parentElement);
+        if (record.type === "childList" && record.target instanceof HTMLElement) hideNativeNotice(record.target);
+        for (const node of record.addedNodes) {
+          if (!(node instanceof HTMLElement)) continue;
+          hideNativeNotice(node);
+          for (const child of node.querySelectorAll('[role="status"],[role="alert"],[class*="toast" i],[data-e2e*="toast" i]')) {
+            hideNativeNotice(child);
+          }
+        }
+      }
+    });
+    nativeNoticeObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+  }
   function parseIds(value) {
     return [...new Set(value.split(/[\s,，;；]+/).map((id) => id.replace(/^@/, "").trim().toLowerCase()).filter(Boolean))];
   }
@@ -746,6 +795,7 @@
       :host{all:initial;color-scheme:dark;font:14px/1.5 system-ui,sans-serif;color:#f5f5f7}
       *,*::before,*::after{box-sizing:border-box}
       [hidden]{display:none!important}
+      [data-yoko-native-notice]{visibility:hidden!important;pointer-events:none!important}
       button,input{font:inherit}
       button{cursor:pointer;border:1px solid #50515c;border-radius:8px;padding:8px 12px;background:#30313b;color:#fff}
       button:focus-visible,input:focus-visible{outline:2px solid #25f4ee;outline-offset:3px}
@@ -768,14 +818,16 @@
       .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
       .primary{background:#fe2c55;border-color:#fe2c55;font-weight:600}
       .feedback{color:#ffd76e;min-height:21px}
-      .notice{position:fixed;left:16px;bottom:72px;z-index:2147483646;width:340px;max-width:calc(100vw - 32px);padding:12px 14px;border:1px solid #50515c;border-radius:10px;background:#24252f;color:#fff;box-shadow:0 3px 16px #0006}
+      .notice{position:fixed;top:16px;right:16px;z-index:2147483647;width:340px;max-width:calc(100vw - 32px);padding:12px 14px;border:1px solid #50515c;border-radius:10px;background:#24252f;color:#fff;box-shadow:0 3px 16px #0006;transform:translateX(calc(100% + 24px));opacity:0;visibility:hidden;pointer-events:none;transition:transform 240ms cubic-bezier(.2,.8,.2,1),opacity 180ms ease,visibility 0s linear 240ms}
+      .notice.visible{transform:translateX(0);opacity:1;visibility:visible;pointer-events:auto;transition-delay:0s}
+      @media(prefers-reduced-motion:reduce){.notice{transition:none}}
       .notice p{margin:0 0 8px;color:inherit}
       .notice button{padding:4px 9px;margin-right:6px}
     </style>
     <div class="drawer"><button class="launcher" type="button" aria-label="四连设置" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-dialog">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4l1 3 3 1 3 3-2 3 2 3-3 3-3 1-1 3h-4l-1-3-3-1-3-3 2-3-2-3 3-3 3-1zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8" fill-rule="evenodd"/></svg>
     </button></div>
-    <div class="notice" hidden>
+    <div class="notice" aria-hidden="true">
       <p role="status" aria-live="polite"></p>
       <button class="cancel-share" type="button" hidden>取消分享</button>
       <button class="open-settings" type="button">设置</button>
@@ -885,15 +937,18 @@
       }
     });
     document.body.append(host);
+    observeNativeNotices();
     return root;
   }
   function showShareNotice(message, cancel, duration = 0) {
     const root = ensureShareSettings();
     window.clearTimeout(noticeTimer);
     const notice = root.querySelector(".notice");
-    notice.hidden = false;
+    notice.classList.add("visible");
+    notice.setAttribute("aria-hidden", "false");
     if (duration) noticeTimer = window.setTimeout(() => {
-      notice.hidden = true;
+      notice.classList.remove("visible");
+      notice.setAttribute("aria-hidden", "true");
     }, duration);
     const status = root.querySelector(".notice [role='status']");
     if (status.textContent !== message) status.textContent = message;
