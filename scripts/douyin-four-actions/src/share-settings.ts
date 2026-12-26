@@ -1,25 +1,24 @@
 const SETTINGS_KEY = "yoko-douyin-four-actions-share-ids";
 const HOST_ID = "yoko-douyin-four-actions-settings";
+const NATIVE_NOTICE_STYLE_ID = "yoko-douyin-native-notice-style";
 let noticeTimer = 0;
 let nativeNoticeObserver: MutationObserver | undefined;
 
 const nativeNoticePattern = /^(?:收藏成功|已收藏|取消收藏成功|分享成功|已分享|分享失败|发送成功|发送失败)(?:[！!。]|$)/;
 
-function hideNativeNotice(element: HTMLElement): void {
+function hideNativeNotice(element: HTMLElement, allowLeafFallback = false): void {
   const text = element.textContent?.trim() ?? "";
   if (!text || text.length > 80 || !nativeNoticePattern.test(text)) return;
-  let target = element.closest<HTMLElement>('[role="status"],[role="alert"],[class*="toast" i],[data-e2e*="toast" i]');
-  if (!target) {
-    let ancestor: HTMLElement | null = element;
-    for (let depth = 0; ancestor && ancestor !== document.body && depth < 5; depth++, ancestor = ancestor.parentElement) {
-      const bounds = ancestor.getBoundingClientRect();
-      if (["fixed", "absolute"].includes(getComputedStyle(ancestor).position)
-        && bounds.width >= 80 && bounds.width <= 600 && bounds.height >= 20 && bounds.height <= 160) {
-        target = ancestor;
-        break;
-      }
-    }
+  let target: HTMLElement | null = null;
+  let ancestor: HTMLElement | null = element;
+  for (let depth = 0; ancestor && ancestor !== document.body && depth < 7; depth++, ancestor = ancestor.parentElement) {
+    const semanticToast = ancestor.matches('[role="status"],[role="alert"],[class*="toast" i],[data-e2e*="toast" i]');
+    const bounds = ancestor.getBoundingClientRect();
+    const positionedToast = ["fixed", "absolute"].includes(getComputedStyle(ancestor).position)
+      && bounds.width >= 80 && bounds.width <= 600 && bounds.height >= 20 && bounds.height <= 160;
+    if (semanticToast || positionedToast) target = ancestor;
   }
+  if (!target && allowLeafFallback && element.children.length === 0 && element !== document.body) target = element;
   if (!target) return;
   const backgroundSharing = document.documentElement.classList.contains("yoko-douyin-background-share");
   if (target.hasAttribute("data-yoko-native-notice")) {
@@ -30,15 +29,24 @@ function hideNativeNotice(element: HTMLElement): void {
   if (!backgroundSharing) showShareNotice(text, undefined, 1500);
 }
 
+function installNativeNoticeStyle(): void {
+  if (document.getElementById(NATIVE_NOTICE_STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = NATIVE_NOTICE_STYLE_ID;
+  style.textContent = '[data-yoko-native-notice]{visibility:hidden!important;opacity:0!important;pointer-events:none!important}';
+  (document.head ?? document.documentElement).append(style);
+}
+
 function observeNativeNotices(): void {
   if (nativeNoticeObserver || !document.body) return;
+  installNativeNoticeStyle();
   nativeNoticeObserver = new MutationObserver((records) => {
     for (const record of records) {
       if (record.type === "characterData" && record.target.parentElement) hideNativeNotice(record.target.parentElement);
       if (record.type === "childList" && record.target instanceof HTMLElement) hideNativeNotice(record.target);
       for (const node of record.addedNodes) {
         if (!(node instanceof HTMLElement)) continue;
-        hideNativeNotice(node);
+        hideNativeNotice(node, true);
         for (const child of node.querySelectorAll<HTMLElement>('[role="status"],[role="alert"],[class*="toast" i],[data-e2e*="toast" i]')) {
           hideNativeNotice(child);
         }

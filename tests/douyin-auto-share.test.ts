@@ -111,6 +111,30 @@ describe("background native sharing", () => {
     expect(notice.classList.contains("visible")).toBe(false);
   });
 
+  it("hides the outer native toast through a page-level stylesheet", async () => {
+    const root = ensureShareSettings();
+    const notice = root.querySelector<HTMLElement>(".notice")!;
+    const toast = document.createElement("div");
+    toast.className = "douyin-toast";
+    const content = document.createElement("span");
+    content.textContent = "收藏成功";
+    toast.append(content);
+    document.body.append(toast);
+    await Promise.resolve();
+    expect(toast.hasAttribute("data-yoko-native-notice")).toBe(true);
+    expect(document.getElementById("yoko-douyin-native-notice-style")?.textContent).toContain("[data-yoko-native-notice]");
+    expect(notice.querySelector('[role="status"]')?.textContent).toBe("收藏成功");
+  });
+
+  it("installs a background rule for alternate native share dialogs", async () => {
+    const { share } = fixture(["first_88"], "");
+    const pending = autoShare(share, ["first_88"], controller.signal, () => true);
+    const style = document.getElementById("yoko-douyin-background-share-style");
+    expect(style?.textContent).toContain('html.yoko-douyin-background-share [role="dialog"]');
+    controller.abort();
+    await pending;
+  });
+
   it.each(["分享成功", "分享失败"])("does not attribute delayed global %s to every friend", async (feedback) => {
     const ids = ["first_88", "second_99"];
     const { share, selections } = fixture(ids, "");
