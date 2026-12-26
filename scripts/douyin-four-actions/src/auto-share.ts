@@ -32,7 +32,7 @@ function installBackgroundStyle(): void {
   if (document.getElementById(`${PENDING_CLASS}-style`)) return;
   const style = document.createElement("style");
   style.id = `${PENDING_CLASS}-style`;
-  style.textContent = `html.${PENDING_CLASS} ${PANEL_SELECTOR},html.${PENDING_CLASS} ${PANEL_SELECTOR} *,[${OWNED_ATTRIBUTE}],[${OWNED_ATTRIBUTE}] *{visibility:hidden!important;pointer-events:none!important}`;
+  style.textContent = `html.${PENDING_CLASS} ${PANEL_SELECTOR},html.${PENDING_CLASS} ${PANEL_SELECTOR} *,[${OWNED_ATTRIBUTE}],[${OWNED_ATTRIBUTE}] *{visibility:hidden!important;opacity:0!important;pointer-events:none!important}`;
   document.head.append(style);
   const reveal = (event: Event): void => {
     if (document.documentElement.classList.contains(PENDING_CLASS)) return;
@@ -109,7 +109,14 @@ export function autoShare(
     const initialStatuses = new Map<HTMLElement, string | null>();
     const cursor = new ShareListCursor();
     const search = new ShareContactSearch();
-    const observer = new MutationObserver(processPanel);
+    const observer = new MutationObserver(() => {
+      const currentPanel = findSharePanel();
+      if (currentPanel && document.documentElement.classList.contains(PENDING_CLASS)) {
+        currentPanel.setAttribute(OWNED_ATTRIBUTE, "");
+        panel = currentPanel;
+      }
+      processPanel();
+    });
     const poll = window.setInterval(processPanel, POLL_INTERVAL_MS);
     let panel: HTMLElement | null = null;
     const pending = new Set(ids);
@@ -181,7 +188,7 @@ export function autoShare(
       document.removeEventListener("wheel", cancel, true);
       document.removeEventListener("pointerdown", cancel, true);
       document.removeEventListener("touchstart", cancel, true);
-      panel ??= findSharePanel();
+      panel = findSharePanel() ?? panel;
       try {
         if (panel?.isConnected) {
           panel.setAttribute(OWNED_ATTRIBUTE, "");
