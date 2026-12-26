@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.7.7
+// @version      1.7.8
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示点赞、收藏、分享计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
@@ -396,14 +396,20 @@
     }
   }
   function ensureShareSettings() {
-    const existing = document.getElementById(HOST_ID)?.shadowRoot;
-    if (existing) return existing;
+    const existing = document.getElementById(HOST_ID);
+    if (existing) return existing.shadowRoot ?? existing;
     const host = document.createElement("div");
     host.id = HOST_ID;
-    const root = host.attachShadow({ mode: "open" });
+    let root;
+    try {
+      root = host.attachShadow({ mode: "open" });
+    } catch {
+      root = host;
+    }
+    const focusRoot = root instanceof HTMLElement ? document : root;
     root.innerHTML = `
     <style>
-      :host{all:initial;color-scheme:dark;font:14px/1.5 system-ui,sans-serif;color:#f5f5f7}
+      ${root === host ? `@scope (#${HOST_ID}) { :scope` : ":host"}{all:initial;color-scheme:dark;font:14px/1.5 system-ui,sans-serif;color:#f5f5f7}
       *,*::before,*::after{box-sizing:border-box}
       [hidden]{display:none!important}
       [data-yoko-native-notice]{visibility:hidden!important;pointer-events:none!important}
@@ -437,6 +443,7 @@
       @media(prefers-reduced-motion:reduce){.notice{transition:none}}
       .notice p{margin:0 0 8px;color:inherit}
       .notice button{padding:4px 9px;margin-right:6px}
+      ${root === host ? "}" : ""}
     </style>
     <div class="drawer"><button class="launcher" type="button" aria-label="四连设置" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-dialog">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4l1 3 3 1 3 3-2 3 2 3-3 3-3 1-1 3h-4l-1-3-3-1-3-3 2-3-2-3 3-3 3-1zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8" fill-rule="evenodd"/></svg>
@@ -501,7 +508,7 @@
     };
     const open = () => {
       if (!overlay.hidden) return;
-      previousFocus = root.activeElement ?? document.activeElement;
+      previousFocus = focusRoot.activeElement ?? document.activeElement;
       recipients.replaceChildren();
       const ids = readShareIds();
       for (const id of ids.length ? ids : [""]) addRow(id);
@@ -515,7 +522,7 @@
     root.querySelector(".open-settings").addEventListener("click", open);
     root.querySelector(".cancel-settings").addEventListener("click", close);
     const notice = root.querySelector(".notice");
-    if (typeof notice.showPopover === "function") notice.popover = "manual";
+    if (root !== host && typeof notice.showPopover === "function") notice.setAttribute("popover", "manual");
     root.querySelector(".dismiss").addEventListener("click", () => hideShareNotice(notice));
     overlay.addEventListener("click", (event) => {
       if (event.target === overlay) close();
@@ -529,7 +536,7 @@
         const controls = [...form.querySelectorAll("input,button")];
         const destination = event.shiftKey ? controls.at(-1) : controls[0];
         const boundary = event.shiftKey ? controls[0] : controls.at(-1);
-        if (root.activeElement === boundary) {
+        if (focusRoot.activeElement === boundary) {
           event.preventDefault();
           destination.focus();
         }
@@ -557,13 +564,29 @@
     window.clearTimeout(noticeTimer);
     notice.classList.remove("visible");
     notice.setAttribute("aria-hidden", "true");
-    if (notice.popover) notice.hidePopover();
+    if (notice.hasAttribute("popover")) {
+      try {
+        notice.hidePopover();
+      } catch {
+        notice.removeAttribute("popover");
+      }
+    }
+  }
+  function openShareNotice(notice) {
+    if (!notice.hasAttribute("popover")) return;
+    try {
+      if (notice.matches(":popover-open")) return;
+      notice.showPopover();
+      if (!notice.matches(":popover-open")) notice.removeAttribute("popover");
+    } catch {
+      notice.removeAttribute("popover");
+    }
   }
   function showShareNotice(message, cancel, duration = 0) {
     const root = ensureShareSettings();
     window.clearTimeout(noticeTimer);
     const notice = root.querySelector(".notice");
-    if (notice.popover && !notice.matches(":popover-open")) notice.showPopover();
+    openShareNotice(notice);
     notice.classList.add("visible");
     notice.setAttribute("aria-hidden", "false");
     if (duration) noticeTimer = window.setTimeout(() => hideShareNotice(notice), duration);
@@ -1363,9 +1386,9 @@
       const latestLike = findActions(document)?.like;
       if (!latestLike || videoIdentity(latestLike) !== currentVideo) return;
       if (recommendTriggered && result.status === "sent") {
-        showShareNotice("四连成功", void 0, 1500);
         persistCompletedVideo(currentVideo);
         markCompleted(button);
+        showShareNotice("四连成功", void 0, 1500);
       } else {
         button.classList.remove(ACTIVE_CLASS);
         button.classList.add(`${BUTTON_CLASS}--partial`);
