@@ -17,7 +17,8 @@ type ActionElements = Partial<Record<ActionName, HTMLElement>> & { like: HTMLEle
 const actionNames = Object.keys(LABELS) as ActionName[];
 const countedActions = ["like", "favorite", "share"] as const;
 const COMPLETION_PREFIX = "yoko-douyin-four-actions-completed:";
-const completedVideos = new Set<Element | string>();
+const COMPLETION_LIMIT = 1000;
+const temporaryVideos = new Set<Element | string>();
 const buttonVideos = new WeakMap<HTMLButtonElement, Element | string>();
 let sharing: AbortController | null = null;
 const ACTIVE_VIDEO_SELECTOR = '[data-e2e="feed-active-video"], [data-e2e="sliderVideo"]';
@@ -261,24 +262,53 @@ function videoIdentity(element: HTMLElement): Element | string {
   return playback ?? root;
 }
 
+function trimCompletions(storage: Storage): void {
+  if (storage.length <= COMPLETION_LIMIT) return;
+  const records: { key: string; time: number }[] = [];
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index);
+    if (key?.startsWith(COMPLETION_PREFIX)) {
+      records.push({ key, time: Number(storage.getItem(key)) || 0 });
+    }
+  }
+  if (records.length <= COMPLETION_LIMIT) return;
+  records.sort((first, second) => first.time - second.time);
+  for (const record of records.slice(0, records.length - COMPLETION_LIMIT)) {
+    storage.removeItem(record.key);
+  }
+}
+
 function isCompleted(video: Element | string): boolean {
-  if (completedVideos.has(video)) return true;
+  if (temporaryVideos.has(video)) return true;
   if (typeof video !== "string" || video.startsWith("source:")) return false;
   try {
-    return window.localStorage.getItem(COMPLETION_PREFIX + video) === "1";
+    return Number(window.localStorage.getItem(COMPLETION_PREFIX + video)) > 0;
   } catch {
     return false;
   }
 }
 
 function persistCompletedVideo(video: Element | string): void {
-  completedVideos.add(video);
-  if (typeof video !== "string" || video.startsWith("source:")) return;
-  try {
-    window.localStorage.setItem(COMPLETION_PREFIX + video, "1");
-  } catch {
-    return;
+  if (typeof video === "string" && !video.startsWith("source:")) {
+    try {
+      const storage = window.localStorage;
+      storage.setItem(COMPLETION_PREFIX + video, String(Date.now()));
+      trimCompletions(storage);
+      temporaryVideos.delete(video);
+      return;
+    } catch {
+      rememberTemporary(video);
+      return;
+    }
   }
+  rememberTemporary(video);
+}
+
+function rememberTemporary(video: Element | string): void {
+  temporaryVideos.delete(video);
+  temporaryVideos.add(video);
+  const oldest = temporaryVideos.values().next();
+  if (temporaryVideos.size > COMPLETION_LIMIT && !oldest.done) temporaryVideos.delete(oldest.value);
 }
 
 function markCompleted(button: HTMLButtonElement): void {
@@ -396,6 +426,11 @@ function scan(): void {
 }
 
 function start(): void {
+  try {
+    trimCompletions(window.localStorage);
+  } catch {
+    console.debug("[Douyin Four Actions] 无法清理本地四连记录");
+  }
   scan();
   const observer = new MutationObserver(scan);
   observer.observe(document.documentElement, {

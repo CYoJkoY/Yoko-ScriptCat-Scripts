@@ -326,12 +326,22 @@ describe("Douyin action bar integration", () => {
       if (location.href !== originalUrl) history.replaceState(null, "", originalUrl);
     });
     const values = new Map<string, string>([["yoko-douyin-four-actions-share-ids", "unique_88"]]);
+    const prefix = "yoko-douyin-four-actions-completed:";
+    for (let index = 1000; index > 0; index--) values.set(`${prefix}video:old-${index}`, String(index));
+    const keys = [...values.keys()];
     Object.defineProperty(window, "localStorage", {
       configurable: true,
       value: {
+        get length() { return keys.length; },
+        key: (index: number) => keys[index] ?? null,
         getItem: (key: string) => values.get(key) ?? null,
-        setItem: (key: string, value: string) => values.set(key, value),
-        removeItem: (key: string) => values.delete(key),
+        setItem: (key: string, value: string) => {
+          if (!values.has(key)) keys.push(key);
+          values.set(key, value);
+        },
+        removeItem: (key: string) => {
+          if (values.delete(key)) keys.splice(keys.indexOf(key), 1);
+        },
       },
     });
     const render = (source: string) => `
@@ -369,7 +379,10 @@ describe("Douyin action bar integration", () => {
     expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 1500);
     expect(document.getElementById("yoko-douyin-four-actions-settings")?.shadowRoot?.querySelector(".notice [role='status']")?.textContent)
       .toBe("四连成功");
-    expect([...values.keys()].filter(key => key.startsWith("yoko-douyin-four-actions-completed:"))).toHaveLength(1);
+    expect([...values.keys()].filter(key => key.startsWith(prefix))).toHaveLength(1000);
+    expect(values.has(`${prefix}video:old-1`)).toBe(false);
+    expect(values.has(`${prefix}video:old-2`)).toBe(true);
+    expect(values.get("yoko-douyin-four-actions-share-ids")).toBe("unique_88");
     if (second.startsWith("blob:")) history.replaceState(null, "", "?modal_id=456");
     document.querySelector("video")!.src = second;
     installFor(findActions(document)!);
@@ -382,8 +395,11 @@ describe("Douyin action bar integration", () => {
     installFor(findActions(document)!);
     expect(document.querySelector(".yoko-douyin-four-actions--active")?.getAttribute("aria-label")).toContain("已确认分享成功");
     document.body.replaceChildren();
+    window.localStorage.setItem(`${prefix}video:legacy`, "1");
     vi.resetModules();
     const fresh = await import("../scripts/douyin-four-actions/src/index");
+    expect(values.has(`${prefix}video:legacy`)).toBe(false);
+    expect(values.has(`${prefix}video:old-2`)).toBe(true);
     document.body.innerHTML = render(revisit);
     fresh.installFor(fresh.findActions(document)!);
     expect(document.querySelector(".yoko-douyin-four-actions--active")).not.toBeNull();
