@@ -77,7 +77,7 @@ describe("background native sharing", () => {
     expect((await pending).status).toBe("submitted");
     expect(selections).toEqual(ids);
     expect(panel.isConnected).toBe(false);
-    expect(Date.now() - start).toBe(220);
+    expect(Date.now() - start).toBe(1500);
   });
 
   it("does not let an old result hide a new operation", async () => {
@@ -172,7 +172,7 @@ describe("background native sharing", () => {
     alert.setAttribute("role", "alert");
     alert.textContent = feedback;
     document.body.append(alert);
-    await vi.advanceTimersByTimeAsync(220);
+    await vi.advanceTimersByTimeAsync(1500);
     const result = await pending;
     expect(result.status).toBe("submitted");
     expect(result.recipients?.map((entry) => entry.status)).toEqual(["submitted", "submitted"]);
@@ -284,10 +284,54 @@ describe("background native sharing", () => {
     expect(sendClick).toHaveBeenCalledTimes(1);
   });
 
+  it.each([40, 670])("captures a short-lived receipt arriving at %i ms without sending twice", async (delay) => {
+    ensureShareSettings();
+    const { share, sendClick } = fixture(["unique_88"], "");
+    const pending = autoShare(share, ["unique_88"], controller.signal, () => true);
+    await vi.advanceTimersByTimeAsync(delay);
+    const toast = document.createElement("div");
+    toast.className = "douyin-toast";
+    toast.textContent = "分享成功";
+    document.body.append(toast);
+    await vi.advanceTimersByTimeAsync(60);
+    toast.remove();
+    await vi.advanceTimersByTimeAsync(200);
+    expect((await pending).status).toBe("sent");
+    expect(sendClick).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps an early failure even if a success toast follows", async () => {
+    const { share } = fixture(["unique_88"], "");
+    const pending = autoShare(share, ["unique_88"], controller.signal, () => true);
+    const toast = document.createElement("div");
+    toast.setAttribute("role", "alert");
+    toast.textContent = "分享失败";
+    document.body.append(toast);
+    await vi.advanceTimersByTimeAsync(60);
+    toast.textContent = "分享成功";
+    await vi.advanceTimersByTimeAsync(200);
+    expect((await pending).status).toBe("failed");
+  });
+
+  it("waits for both recipient labels rather than a global success", async () => {
+    const ids = ["first_88", "second_99"];
+    const { share, panel, selections } = fixture(ids, "");
+    const pending = autoShare(share, ids, controller.signal, () => true);
+    const buttons = panel.querySelectorAll("button");
+    buttons[0]!.textContent = "已分享";
+    await vi.advanceTimersByTimeAsync(550);
+    expect(panel.isConnected).toBe(true);
+    buttons[1]!.textContent = "已发送";
+    await vi.advanceTimersByTimeAsync(200);
+    expect((await pending).status).toBe("sent");
+    expect(selections).toEqual(ids);
+  });
+
   it("reports submitted instead of success when the native site does not acknowledge sending", async () => {
     const { share, sendClick } = fixture(["unique_88"], "");
     const pending = autoShare(share, ["unique_88"], controller.signal, () => true);
-    await vi.advanceTimersByTimeAsync(600);
+    await vi.advanceTimersByTimeAsync(1500);
     expect((await pending).status).toBe("submitted");
     expect(sendClick).toHaveBeenCalledTimes(1);
   });

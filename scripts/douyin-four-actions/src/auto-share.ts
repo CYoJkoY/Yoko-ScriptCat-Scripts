@@ -9,6 +9,7 @@ const OWNED_ATTRIBUTE = "data-yoko-background-share";
 const FEEDBACK_SELECTOR = `${NATIVE_NOTICE_SELECTOR},[data-yoko-native-notice]`;
 const POLL_INTERVAL_MS = 150;
 const SEND_SETTLE_MS = 220;
+const RECEIPT_TIMEOUT_MS = 1500;
 const MAX_LOOKUPS = 6;
 const TARGET_TIMEOUT_MS = 10_000;
 const LIST_PATIENCE_MS = 15_000;
@@ -111,7 +112,11 @@ export function autoShare(
     const initialStatuses = new Map<HTMLElement, string | null>();
     const cursor = new ShareListCursor();
     const search = new ShareContactSearch();
-    const observer = new MutationObserver(() => {
+    const observer = new MutationObserver((records) => {
+      if (waiting) {
+        observeReceipts(records);
+        return;
+      }
       const currentPanel = findSharePanel();
       if (currentPanel && document.documentElement.classList.contains(PENDING_CLASS)) {
         currentPanel.setAttribute(OWNED_ATTRIBUTE, "");
@@ -126,6 +131,8 @@ export function autoShare(
     let ambiguousFailure = false;
     let activeLookups = 0;
     let waiting = false;
+    let extending = false;
+    let receipt: "success" | "failure" | null = null;
     let processing = false;
     let finished = false;
     let searchMode = false;
@@ -250,21 +257,39 @@ export function autoShare(
       confirmedIds.add(id);
     }
 
-    function acknowledgement(): "success" | "failure" | null {
-      const feedback = [...document.querySelectorAll<HTMLElement>(FEEDBACK_SELECTOR)]
-        .filter((element) => initialStatuses.get(element) !== element.textContent)
-        .filter((element) => element.matches('[role="status"],[role="alert"]')
-          || /^(?:发送成功|分享成功|发送失败|分享失败)[！!。]?$/.test(element.textContent?.trim() ?? ""))
-        .map((element) => element.textContent ?? "");
-      if (feedback.some((text) => /发送失败|分享失败/.test(text))) return "failure";
-      if (feedback.some((text) => /发送成功|分享成功|已发送/.test(text))) return "success";
-      return null;
+    function acknowledgement(elements: Iterable<HTMLElement>): "success" | "failure" | null {
+      let success = false;
+      for (const element of elements) {
+        const text = element.textContent?.trim() ?? "";
+        if (!text || initialStatuses.get(element) === element.textContent) continue;
+        if (/发送失败|分享失败/.test(text)) return "failure";
+        if (/^(?:发送成功|分享成功|已发送)[！!。]?$/.test(text)) success = true;
+      }
+      return success ? "success" : null;
     }
 
-    function settleSend(): void {
+    function observeReceipts(records: MutationRecord[]): void {
+      const changed = new Set<HTMLElement>();
+      let panelChanged = false;
+      for (const record of records) {
+        const target = record.target instanceof Element ? record.target : record.target.parentElement;
+        const feedback = target?.closest<HTMLElement>(FEEDBACK_SELECTOR);
+        if (feedback) changed.add(feedback);
+        if (panel?.contains(record.target)) panelChanged = true;
+        for (const node of record.addedNodes) {
+          if (!(node instanceof HTMLElement)) continue;
+          if (node.matches(FEEDBACK_SELECTOR)) changed.add(node);
+          for (const child of node.querySelectorAll<HTMLElement>(FEEDBACK_SELECTOR)) changed.add(child);
+        }
+      }
+      const result = acknowledgement(changed);
+      if (result && receipt !== "failure") receipt = result;
+      if (extending && (result || panelChanged)) settleSend();
+    }
+
+    function settleSend(expired = false): void {
       if (finished || !waiting) return;
-      waiting = false;
-      const result = acknowledgement();
+      const result = receipt ?? acknowledgement(document.querySelectorAll<HTMLElement>(FEEDBACK_SELECTOR));
       const livePanel = findSharePanel();
       const contacts = livePanel ? findRecentContacts(livePanel, Number.MAX_SAFE_INTEGER) : [];
       if (batch.size > 1 && result === "failure") ambiguousFailure = true;
@@ -278,6 +303,18 @@ export function autoShare(
         if ((batch.size === 1 && result === "success") || hasSharedLabel(contact?.sendButton ?? null)
           || (!button.isConnected && hasSharedLabel(button))) confirm(id);
       }
+      const unresolved = [...batch.keys()].some((id) => !confirmedIds.has(id) && !failedIds.has(id));
+      if (unresolved && !expired && !ambiguousFailure) {
+        if (!extending) {
+          extending = true;
+          settleTimer = window.setTimeout(() => settleSend(true), RECEIPT_TIMEOUT_MS - SEND_SETTLE_MS);
+        }
+        return;
+      }
+      window.clearTimeout(settleTimer);
+      waiting = false;
+      extending = false;
+      receipt = null;
       batch.clear();
       if (!pending.size) {
         finishSummary();
@@ -344,7 +381,7 @@ export function autoShare(
       send.click();
       const changes = observer.takeRecords();
       if (changes.some((change) => !currentPanel.contains(change.target))) {
-        const result = acknowledgement();
+        const result = acknowledgement(document.querySelectorAll<HTMLElement>(FEEDBACK_SELECTOR));
         if (result === "failure") recordFailure(id, "抖音拒绝发送");
         if (result === "success") confirm(id);
         snapshot();
@@ -425,7 +462,7 @@ export function autoShare(
     document.addEventListener("pointerdown", cancel, true);
     document.addEventListener("touchstart", cancel, { capture: true, passive: true });
     document.documentElement.classList.add(PENDING_CLASS);
-    observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled", "aria-disabled", "hidden", "data-douyin-id", "data-userid", "href", "data-sec-uid"] });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled", "aria-disabled", "hidden", "data-douyin-id", "data-userid", "href", "data-sec-uid", "data-yoko-native-notice"] });
     try {
       openSharePanel(share);
       processPanel();
