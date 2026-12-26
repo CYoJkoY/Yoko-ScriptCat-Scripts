@@ -117,6 +117,17 @@ function rowSend(row: HTMLElement): HTMLElement | null {
   ) ?? null;
 }
 
+export function readContact(element: HTMLElement): RecentContact | undefined {
+  if (element.closest("[data-yoko-recent-friends]")) return;
+  if (!element.querySelector("img,[class*='avatar'],[class*='Avatar']") || element.querySelectorAll("img").length > 1) return;
+  const label = contactLabel(element);
+  const identity = contactIdentity(element);
+  const userId = contactUserId(element);
+  const key = identity.secUid ?? identity.douyinId ?? userId ?? label;
+  if (!key || SKIP_LABEL.test(label)) return;
+  return { key, ...identity, element, nickname: contactNickname(element), sendButton: rowSend(element), userId };
+}
+
 /**
  * Read the contacts the native share panel already renders, in display order.
  * It only selects existing controls: nothing is sent to a contact without a click.
@@ -138,18 +149,8 @@ export function findRecentContacts(root: ParentNode, limit = 6): RecentContact[]
     if (![...candidates].some((row) => row.contains(control))) candidates.add(control);
   }
   for (const element of candidates) {
-    if (element.closest("[data-yoko-recent-friends]")) continue;
-    const hasAvatar = element.querySelector("img,[class*='avatar'],[class*='Avatar']") !== null;
-    if (!hasAvatar || element.querySelectorAll("img").length > 1) continue;
-    const label = contactLabel(element);
-    const identity = contactIdentity(element);
-    const userId = contactUserId(element);
-    const key = identity.secUid ?? identity.douyinId ?? userId ?? label;
-    if (!key || SKIP_LABEL.test(label)) continue;
-    contacts.push({
-      key, ...identity, element, nickname: contactNickname(element),
-      sendButton: rowSend(element), userId,
-    });
+    const contact = readContact(element);
+    if (contact) contacts.push(contact);
     if (contacts.length === limit) break;
   }
   return contacts;
