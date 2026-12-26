@@ -1140,17 +1140,36 @@
       '[data-e2e*="video"],[data-e2e*="Video"],article,[class*="video-info"],[class*="VideoInfo"]'
     ) ?? element.parentElement ?? element;
   }
+  function playbackIdentity(source) {
+    const url = URL.parse(source, document.baseURI);
+    if (!url || !["http:", "https:"].includes(url.protocol)) return `source:${source}`;
+    const videoId = url.searchParams.get("video_id") || url.searchParams.get("vid");
+    if (videoId) return `media:${videoId}`;
+    for (const key of [...url.searchParams.keys()]) {
+      if (/^(sign|signature|token|expires|expire|timestamp|x-signature|x-expires)$/i.test(key)) {
+        url.searchParams.delete(key);
+      }
+    }
+    url.searchParams.sort();
+    return `source:${url.href}`;
+  }
   function videoIdentity(element) {
     const root = nearestVideoRoot(element);
     for (const attribute of ["data-aweme-id", "data-video-id", "data-item-id"]) {
       const value = root.getAttribute(attribute) ?? root.querySelector(`[${attribute}]`)?.getAttribute(attribute);
-      if (value) return `${attribute}:${value}`;
+      if (value) return `video:${value}`;
     }
     const source = root.querySelector("video")?.getAttribute("src") ?? root.querySelector("video source")?.getAttribute("src");
-    if (source) return `source:${source}`;
+    if (source && !source.startsWith("blob:")) return playbackIdentity(source);
     const url = new URL(location.href);
     const id = url.searchParams.get("modal_id") ?? url.pathname.match(/\/video\/(\d+)/)?.[1];
-    return id ? `video:${id}` : root;
+    return id ? `video:${id}` : source ? `source:${source}` : root;
+  }
+  function markCompleted(button) {
+    button.classList.remove(`${BUTTON_CLASS}--partial`);
+    button.classList.add(ACTIVE_CLASS);
+    button.title = "已执行点赞、P键推荐、收藏；抖音已确认分享成功";
+    button.setAttribute("aria-label", button.title);
   }
   function updateCount(button, actions) {
     const counts = countedActions.map((action) => {
@@ -1177,7 +1196,7 @@
         existing.classList.remove(ACTIVE_CLASS, `${BUTTON_CLASS}--partial`);
         existing.title = "一键点赞、推荐、收藏、分享";
         existing.setAttribute("aria-label", "一键四连：点赞、推荐、收藏、分享");
-        if (completedVideos.has(videoRoot)) existing.classList.add(ACTIVE_CLASS);
+        if (completedVideos.has(videoRoot)) markCompleted(existing);
         buttonVideos.set(existing, videoRoot);
       }
       updateCount(existing, actions);
@@ -1194,7 +1213,7 @@
     count.className = `${BUTTON_CLASS}__count`;
     button.append(count);
     buttonVideos.set(button, videoRoot);
-    if (completedVideos.has(videoRoot)) button.classList.add(ACTIVE_CLASS);
+    if (completedVideos.has(videoRoot)) markCompleted(button);
     button.addEventListener("click", async () => {
       if (sharing) return;
       const currentActions = findActions(document) ?? actions;
@@ -1241,10 +1260,7 @@
       if (recommendTriggered && result.status === "sent") {
         showShareNotice("四连成功", void 0, 1500);
         completedVideos.add(currentVideo);
-        button.classList.remove(`${BUTTON_CLASS}--partial`);
-        button.classList.add(ACTIVE_CLASS);
-        button.title = "已执行点赞、P键推荐、收藏；抖音已确认分享成功";
-        button.setAttribute("aria-label", button.title);
+        markCompleted(button);
       } else {
         button.classList.remove(ACTIVE_CLASS);
         button.classList.add(`${BUTTON_CLASS}--partial`);
