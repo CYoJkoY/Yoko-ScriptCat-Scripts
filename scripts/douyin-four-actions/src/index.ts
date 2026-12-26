@@ -16,6 +16,7 @@ type ActionElements = Partial<Record<ActionName, HTMLElement>> & { like: HTMLEle
 
 const actionNames = Object.keys(LABELS) as ActionName[];
 const countedActions = ["like", "favorite", "share"] as const;
+const COMPLETION_PREFIX = "yoko-douyin-four-actions-completed:";
 const completedVideos = new Set<Element | string>();
 const buttonVideos = new WeakMap<HTMLButtonElement, Element | string>();
 let sharing: AbortController | null = null;
@@ -220,30 +221,64 @@ function nearestVideoRoot(element: HTMLElement): Element {
 }
 
 function playbackIdentity(source: string): string {
-  const url = URL.parse(source, document.baseURI);
-  if (!url || !["http:", "https:"].includes(url.protocol)) return `source:${source}`;
-  const videoId = url.searchParams.get("video_id") || url.searchParams.get("vid");
-  if (videoId) return `media:${videoId}`;
+  let url: URL;
+  try {
+    url = new URL(source, document.baseURI);
+  } catch {
+    return `source:${source}`;
+  }
+  if (!["http:", "https:"].includes(url.protocol)) return `source:${source}`;
+  const videoId = url.searchParams.get("aweme_id") || url.searchParams.get("item_id")
+    || url.searchParams.get("video_id") || url.searchParams.get("vid");
+  if (videoId) return `video:${videoId}`;
   for (const key of [...url.searchParams.keys()]) {
     if (/^(sign|signature|token|expires|expire|timestamp|x-signature|x-expires)$/i.test(key)) {
       url.searchParams.delete(key);
     }
   }
   url.searchParams.sort();
+  if (!url.search && /\.(mp4|webm|m3u8)$/i.test(url.pathname)) return `file:${url.origin}${url.pathname}`;
   return `source:${url.href}`;
 }
 
 function videoIdentity(element: HTMLElement): Element | string {
   const root = nearestVideoRoot(element);
-  for (const attribute of ["data-aweme-id", "data-video-id", "data-item-id"]) {
-    const value = root.getAttribute(attribute) ?? root.querySelector(`[${attribute}]`)?.getAttribute(attribute);
+  const video = root.querySelector<HTMLVideoElement>("video");
+  for (const attribute of ["data-aweme-id", "data-video-id", "data-item-id", "data-vid"]) {
+    const value = root.getAttribute(attribute) || video?.getAttribute(attribute)
+      || root.querySelector(`[${attribute}]`)?.getAttribute(attribute);
     if (value) return `video:${value}`;
   }
-  const source = root.querySelector("video")?.getAttribute("src") ?? root.querySelector("video source")?.getAttribute("src");
-  if (source && !source.startsWith("blob:")) return playbackIdentity(source);
+  const source = video?.getAttribute("src") || video?.querySelector("source")?.getAttribute("src") || video?.currentSrc;
+  const playback = source ? playbackIdentity(source) : null;
+  if (playback?.startsWith("video:")) return playback;
   const url = new URL(location.href);
-  const id = url.searchParams.get("modal_id") ?? url.pathname.match(/\/video\/(\d+)/)?.[1];
-  return id ? `video:${id}` : source ? `source:${source}` : root;
+  const id = url.searchParams.get("modal_id")
+    ?? url.searchParams.get("aweme_id")
+    ?? url.searchParams.get("video_id")
+    ?? url.pathname.match(/\/video\/(\d+)/)?.[1];
+  if (id) return `video:${id}`;
+  return playback ?? root;
+}
+
+function isCompleted(video: Element | string): boolean {
+  if (completedVideos.has(video)) return true;
+  if (typeof video !== "string" || video.startsWith("source:")) return false;
+  try {
+    return window.localStorage.getItem(COMPLETION_PREFIX + video) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function persistCompletedVideo(video: Element | string): void {
+  completedVideos.add(video);
+  if (typeof video !== "string" || video.startsWith("source:")) return;
+  try {
+    window.localStorage.setItem(COMPLETION_PREFIX + video, "1");
+  } catch {
+    return;
+  }
 }
 
 function markCompleted(button: HTMLButtonElement): void {
@@ -279,7 +314,7 @@ function installFor(actions: ActionElements): void {
       existing.classList.remove(ACTIVE_CLASS, `${BUTTON_CLASS}--partial`);
       existing.title = "一键点赞、推荐、收藏、分享";
       existing.setAttribute("aria-label", "一键四连：点赞、推荐、收藏、分享");
-      if (completedVideos.has(videoRoot)) markCompleted(existing);
+      if (isCompleted(videoRoot)) markCompleted(existing);
       buttonVideos.set(existing, videoRoot);
     }
     updateCount(existing, actions);
@@ -298,7 +333,7 @@ function installFor(actions: ActionElements): void {
   button.append(count);
 
   buttonVideos.set(button, videoRoot);
-  if (completedVideos.has(videoRoot)) markCompleted(button);
+  if (isCompleted(videoRoot)) markCompleted(button);
   button.addEventListener("click", async () => {
     if (sharing) return;
     const currentActions = findActions(document) ?? actions;
@@ -341,7 +376,7 @@ function installFor(actions: ActionElements): void {
     if (!latestLike || videoIdentity(latestLike) !== currentVideo) return;
     if (recommendTriggered && result.status === "sent") {
       showShareNotice("四连成功", undefined, 1500);
-      completedVideos.add(currentVideo);
+      persistCompletedVideo(currentVideo);
       markCompleted(button);
     } else {
       button.classList.remove(ACTIVE_CLASS);
@@ -368,7 +403,7 @@ function start(): void {
     subtree: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ["aria-hidden", "aria-label", "class", "data-e2e", "hidden", "style", "title", "src", "data-aweme-id", "data-video-id", "data-item-id"],
+    attributeFilter: ["aria-hidden", "aria-label", "class", "data-e2e", "hidden", "style", "title", "src", "data-aweme-id", "data-video-id", "data-item-id", "data-vid"],
   });
   window.addEventListener("popstate", scan);
   document.addEventListener("loadedmetadata", scan, true);
