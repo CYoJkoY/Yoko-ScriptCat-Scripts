@@ -108,6 +108,38 @@ describe("background native sharing", () => {
     expect(notice.getAttribute("aria-hidden")).toBe("true");
   });
 
+  it.each(["throws", "is canceled"])("falls back to the fixed drawer when opening a popover %s", async (mode) => {
+    const root = ensureShareSettings();
+    const notice = root.querySelector<HTMLElement>(".notice")!;
+    notice.setAttribute("popover", "manual");
+    const open = vi.fn(() => {
+      if (mode === "throws") throw new DOMException("Popover blocked", "NotSupportedError");
+    });
+    notice.showPopover = open;
+    vi.spyOn(notice, "matches").mockReturnValue(false);
+
+    expect(() => showShareNotice("四连成功", undefined, 1500)).not.toThrow();
+    expect(open).toHaveBeenCalledOnce();
+    expect(notice.classList.contains("visible")).toBe(true);
+    expect(notice.getAttribute("aria-hidden")).toBe("false");
+    expect(notice.hasAttribute("popover")).toBe(false);
+    expect(notice.querySelector('[role="status"]')?.textContent).toBe("四连成功");
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(notice.classList.contains("visible")).toBe(false);
+  });
+
+  it("reuses one fixed drawer when the settings host cannot attach a shadow tree", async () => {
+    vi.spyOn(Element.prototype, "attachShadow").mockImplementation(() => {
+      throw new DOMException("Shadow DOM blocked", "NotSupportedError");
+    });
+    const root = ensureShareSettings();
+    showShareNotice("四连成功", undefined, 1500);
+    expect(ensureShareSettings()).toBe(root);
+    expect(document.querySelectorAll(".notice.visible:not([popover])")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(root.querySelector(".notice.visible")).toBeNull();
+  });
+
   it.each([
     ["分享成功", "sent"], ["发送失败", "failed"], ["收藏成功", "submitted"],
   ])("reads a hidden native %s receipt without an ARIA role", async (message, expected) => {
@@ -512,10 +544,11 @@ describe("independent share settings", () => {
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "p", bubbles: true, composed: true }));
     expect(pageKey).not.toHaveBeenCalled();
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
-    expect(root.activeElement).toBe(root.querySelector(".primary"));
+    expect(root).toBeInstanceOf(ShadowRoot);
+    expect((root as ShadowRoot).activeElement).toBe(root.querySelector(".primary"));
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(root.querySelector<HTMLElement>(".overlay")!.hidden).toBe(true);
-    expect(root.activeElement).toBe(launcher);
+    expect((root as ShadowRoot).activeElement).toBe(launcher);
     document.removeEventListener("keydown", pageKey);
   });
 });
