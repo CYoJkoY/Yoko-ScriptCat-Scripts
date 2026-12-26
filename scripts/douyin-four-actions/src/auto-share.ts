@@ -32,7 +32,7 @@ function installBackgroundStyle(): void {
   if (document.getElementById(`${PENDING_CLASS}-style`)) return;
   const style = document.createElement("style");
   style.id = `${PENDING_CLASS}-style`;
-  style.textContent = `html.${PENDING_CLASS} ${PANEL_SELECTOR},html.${PENDING_CLASS} ${PANEL_SELECTOR} *,[${OWNED_ATTRIBUTE}],[${OWNED_ATTRIBUTE}] *{visibility:hidden!important;opacity:0!important;pointer-events:none!important}`;
+  style.textContent = `html.${PENDING_CLASS} ${PANEL_SELECTOR},html.${PENDING_CLASS} ${PANEL_SELECTOR} *,html.${PENDING_CLASS} [role="dialog"],html.${PENDING_CLASS} [role="dialog"] *,[${OWNED_ATTRIBUTE}],[${OWNED_ATTRIBUTE}] *{visibility:hidden!important;opacity:0!important;pointer-events:none!important}`;
   document.head.append(style);
   const reveal = (event: Event): void => {
     if (document.documentElement.classList.contains(PENDING_CLASS)) return;
