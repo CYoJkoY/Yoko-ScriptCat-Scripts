@@ -291,7 +291,7 @@ function installFor(actions: ActionElements): void {
       button.disabled = false;
       button.removeAttribute("aria-busy");
     }
-    showShareNotice(result.message);
+    showShareNotice(result.message, undefined, result.status === "sent" ? 2000 : 8000);
     if (recommendTriggered && result.status === "sent") {
       completedVideos.add(videoRoot);
       button.classList.remove(`${BUTTON_CLASS}--partial`);

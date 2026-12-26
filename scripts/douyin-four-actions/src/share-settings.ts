@@ -1,5 +1,6 @@
 const SETTINGS_KEY = "yoko-douyin-four-actions-share-ids";
 const HOST_ID = "yoko-douyin-four-actions-settings";
+let noticeTimer = 0;
 
 function parseIds(value: string): string[] {
   return [...new Set(value.split(/[\s,，;；]+/)
@@ -166,9 +167,12 @@ export function ensureShareSettings(): ShadowRoot {
   return root;
 }
 
-export function showShareNotice(message: string, cancel?: () => void): void {
+export function showShareNotice(message: string, cancel?: () => void, duration = 0): void {
   const root = ensureShareSettings();
-  root.querySelector<HTMLElement>(".notice")!.hidden = false;
+  window.clearTimeout(noticeTimer);
+  const notice = root.querySelector<HTMLElement>(".notice")!;
+  notice.hidden = false;
+  if (duration) noticeTimer = window.setTimeout(() => { notice.hidden = true; }, duration);
   const status = root.querySelector<HTMLElement>(".notice [role='status']")!;
   if (status.textContent !== message) status.textContent = message;
   const cancelButton = root.querySelector<HTMLButtonElement>(".cancel-share")!;

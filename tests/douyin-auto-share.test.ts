@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { autoShare } from "../scripts/douyin-four-actions/src/auto-share";
-import { ensureShareSettings, readShareIds } from "../scripts/douyin-four-actions/src/share-settings";
+import { ensureShareSettings, readShareIds, showShareNotice } from "../scripts/douyin-four-actions/src/share-settings";
 import { findSharePanel } from "../scripts/douyin-four-actions/src/share-panel";
 import { findRecentContacts, resolveContactId } from "../scripts/douyin-four-actions/src/recent-share";
 
@@ -68,6 +68,45 @@ function submitSettings(form: HTMLFormElement): void {
 }
 
 describe("background native sharing", () => {
+  it("shares one confirmation window across 100 visible recipients", async () => {
+    const ids = Array.from({ length: 100 }, (_, index) => `friend_${index}`);
+    const { share, selections, panel } = fixture(ids, "");
+    const start = Date.now();
+    const pending = autoShare(share, [...ids, ids[0]], controller.signal, () => true);
+    await vi.runAllTimersAsync();
+    expect((await pending).status).toBe("submitted");
+    expect(selections).toEqual(ids);
+    expect(panel.isConnected).toBe(false);
+    expect(Date.now() - start).toBe(220);
+  });
+
+  it("does not let an old result hide a new operation", async () => {
+    const notice = ensureShareSettings().querySelector<HTMLElement>(".notice")!;
+    showShareNotice("完成", undefined, 2000);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(notice.hidden).toBe(true);
+    showShareNotice("未确认", undefined, 8000);
+    showShareNotice("正在分享", vi.fn());
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(notice.hidden).toBe(false);
+  });
+
+  it.each(["分享成功", "分享失败"])("does not attribute delayed global %s to every friend", async (feedback) => {
+    const ids = ["first_88", "second_99"];
+    const { share, selections } = fixture(ids, "");
+    const pending = autoShare(share, ids, controller.signal, () => true);
+    expect(selections).toEqual(ids);
+    const alert = document.createElement("p");
+    alert.setAttribute("role", "alert");
+    alert.textContent = feedback;
+    document.body.append(alert);
+    await vi.advanceTimersByTimeAsync(220);
+    const result = await pending;
+    expect(result.status).toBe("submitted");
+    expect(result.recipients?.map((entry) => entry.status)).toEqual(["submitted", "submitted"]);
+    if (feedback === "分享失败") expect(result.message).toContain("发送失败");
+  });
+
   it.each([false, true])("rechecks a legacy selection after clicking the row, replaced: %s", async (replaced) => {
     const share = document.createElement("button");
     share.dataset["e2e"] = "video-player-share";
@@ -394,7 +433,8 @@ describe("current native share layout", () => {
     for (let elapsed = 0; elapsed < 10_000; elapsed += 1000) await vi.advanceTimersByTimeAsync(1000);
     const result = await pending;
     expect(result.status, result.message).toBe("sent");
-    expect(sent).toEqual(ids);
+    expect(sent).toEqual([...ids.slice(0, 4), ...ids.slice(6), ...ids.slice(4, 6)]);
+    expect(result.recipients?.map((entry) => entry.douyinId)).toEqual(ids);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -641,7 +681,7 @@ describe("current native share layout", () => {
       });
 
       const pending = autoShare(share, ids, controller.signal, () => true);
-      await vi.advanceTimersByTimeAsync(700);
+      await vi.advanceTimersByTimeAsync(350);
       expect(sends.map((send) => send.mock.calls.length)).toEqual([1, 1, 1, 0, 0]);
       expect(refreshedSend).not.toHaveBeenCalled();
       if (scenario === "cancelled") controller.abort();

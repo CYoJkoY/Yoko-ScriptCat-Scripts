@@ -262,6 +262,18 @@ describe("native recipient search", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("limits concurrent lookups without delaying visible friends", async () => {
+    const page = searchablePanel();
+    page.render(["friend_7"]);
+    const requests = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
+    const pending = autoShare(page.share, page.accounts, controller.signal, () => true);
+    expect(requests).toHaveBeenCalledTimes(6);
+    expect(page.sent).toEqual(["friend_7"]);
+    controller.abort();
+    expect((await pending).status).toBe("submitted");
+    expect(requests.mock.calls.every(([, options]) => options?.signal?.aborted)).toBe(true);
+  });
+
   it("continues to a later panel identity when an earlier account lookup never settles", async () => {
     const page = searchablePanel(["friend_0", "friend_1"]);
     page.render(["friend_1"]);
