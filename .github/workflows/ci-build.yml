@@ -130,8 +130,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "$(git show -s --format=%an '${{ github.sha }}')"
+          git config user.email "$(git show -s --format=%ae '${{ github.sha }}')"
 
           # 1. 备份构建出的脚本文件并清理 Git 跟踪工作区
           TEMP_DIR=$(mktemp -d)

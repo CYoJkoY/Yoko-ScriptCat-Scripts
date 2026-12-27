@@ -1,6 +1,7 @@
 import { formatCount, parseCount } from "./count";
 import { autoShare } from "./auto-share";
 import { ensureShareSettings, readShareIds, showShareNotice } from "./share-settings";
+import { SCRIPT_VERSION } from "../version";
 
 const BUTTON_CLASS = "yoko-douyin-four-actions";
 const ACTIVE_CLASS = `${BUTTON_CLASS}--active`;
@@ -402,13 +403,19 @@ function installFor(actions: ActionElements): void {
       button.disabled = false;
       button.removeAttribute("aria-busy");
     }
-    const latestLike = findActions(document)?.like;
-    if (!latestLike || videoIdentity(latestLike) !== currentVideo) return;
+    console.debug(`[Douyin Four Actions ${SCRIPT_VERSION}] 四连操作结束`, {
+      recommendTriggered,
+      shareStatus: result.status,
+      buttonConnected: button.isConnected,
+    });
     if (recommendTriggered && result.status === "sent") {
       persistCompletedVideo(currentVideo);
-      markCompleted(button);
       showShareNotice("四连成功", undefined, 1500);
+      const latestLike = findActions(document)?.like;
+      if (latestLike && videoIdentity(latestLike) === currentVideo && button.isConnected) markCompleted(button);
     } else {
+      const latestLike = findActions(document)?.like;
+      if (!latestLike || videoIdentity(latestLike) !== currentVideo) return;
       button.classList.remove(ACTIVE_CLASS);
       button.classList.add(`${BUTTON_CLASS}--partial`);
       button.title = recommendTriggered ? result.message : "推荐未执行：请先退出输入框后重试";

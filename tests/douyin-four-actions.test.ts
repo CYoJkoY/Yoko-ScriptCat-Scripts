@@ -4,6 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { formatCount, parseCount } from "../scripts/douyin-four-actions/src/count";
 import { findActions, installFor, isSameVideo } from "../scripts/douyin-four-actions/src/index";
 import { findRecentContacts } from "../scripts/douyin-four-actions/src/recent-share";
+import * as sharing from "../scripts/douyin-four-actions/src/auto-share";
 
 describe("Douyin action count parsing", () => {
   it.each([
@@ -312,6 +313,53 @@ describe("Douyin action bar integration", () => {
     expect(button.classList.contains("yoko-douyin-four-actions--active")).toBe(false);
     expect(button.classList.contains("yoko-douyin-four-actions--partial")).toBe(true);
     expect(button.disabled).toBe(false);
+  });
+
+  it.each(["removed", "replaced"])("notifies and remembers confirmed completion when the current video is %s before continuation", async (mode) => {
+    const values = new Map<string, string>();
+    const originalStorage = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+      },
+    });
+    const render = (id: string) => `
+      <div data-e2e="feed-active-video" data-aweme-id="${id}"><div class="bar">
+        <div tabindex="0"><div data-e2e="video-player-digg">9</div></div>
+        <div data-e2e="video-player-collect">9</div>
+        <div><div data-e2e="video-player-share">9</div></div>
+      </div></div>
+    `;
+    document.body.innerHTML = render(`confirmed-${mode}`);
+    const result = vi.spyOn(sharing, "autoShare").mockImplementationOnce(async () => {
+      document.querySelector('[data-e2e="feed-active-video"]')!.remove();
+      if (mode === "replaced") {
+        document.body.insertAdjacentHTML("afterbegin", render(`next-${mode}`));
+        installFor(findActions(document)!);
+      }
+      return { status: "sent", message: "抖音已确认分享成功。" };
+    });
+    onTestFinished(() => {
+      result.mockRestore();
+      if (originalStorage) Object.defineProperty(window, "localStorage", originalStorage);
+    });
+    installFor(findActions(document)!);
+    document.querySelector<HTMLButtonElement>(".yoko-douyin-four-actions")!.click();
+    await vi.waitFor(() => {
+      expect(document.getElementById("yoko-douyin-four-actions-settings")?.shadowRoot
+        ?.querySelector(".notice.visible [role=status]")?.textContent).toBe("四连成功");
+    });
+    expect(values.has(`yoko-douyin-four-actions-completed:video:confirmed-${mode}`)).toBe(true);
+    expect(document.querySelector(".yoko-douyin-four-actions--active")).toBeNull();
+    const settings = document.getElementById("yoko-douyin-four-actions-settings")!.shadowRoot!;
+    settings.querySelector<HTMLButtonElement>(".dismiss")!.click();
+    document.querySelector('[data-e2e="feed-active-video"]')?.remove();
+    document.body.insertAdjacentHTML("afterbegin", render(`confirmed-${mode}`));
+    installFor(findActions(document)!);
+    expect(document.querySelector(".yoko-douyin-four-actions--active")).not.toBeNull();
+    expect(settings.querySelector(".notice.visible")).toBeNull();
   });
 
   it.each([
