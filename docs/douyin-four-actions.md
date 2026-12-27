@@ -52,7 +52,7 @@
 
 在 ScriptCat 中安装已发布的 [release 产物](https://raw.githubusercontent.com/CYoJkoY/Yoko-ScriptCat-Scripts/release/douyin-four-actions.user.js)（本仓库构建出的 `dist/douyin-four-actions.user.js` 内容相同，但 `dist/` 不入库），然后打开 `https://www.douyin.com/` 并进入带有完整操作栏的视频。
 
-脚本的 `@updateURL` 与 `@downloadURL` 使用同一官方 `release` 分支地址，由 CI 在 `main` 变更后自动重建并推送，避免检查更新和安装包来自不同 CDN 而读到不同版本。旧版更新源可能仍有缓存，建议从安装链接覆盖安装一次，并核对设置内版本。国内网络可用 `https://ghfast.top/https://raw.githubusercontent.com/CYoJkoY/Yoko-ScriptCat-Scripts/release/douyin-four-actions.user.js` 加速下载；无法连接官方更新源时，可使用该链接手动更新。
+脚本的 `@updateURL` 与 `@downloadURL` 都指向 `release` 分支生成的同一脚本：更新检查使用 jsDelivr CDN，安装下载使用既有的国内加速地址。CI 在 `main` 更新后自动重建并推送产物。旧版更新源可能仍有缓存，建议从安装链接覆盖安装一次，并核对设置内版本。无法连接自动更新源时，可用下载地址手动更新。
 
 脚本在当前浏览器最多保存最近四连成功的 1,000 个视频。重复四连只更新完成时间，超出上限时自动删除最早的记录。旧版记录没有时间，清理时优先淘汰，旧记录之间不区分先后。
 
