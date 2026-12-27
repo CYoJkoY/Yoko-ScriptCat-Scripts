@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Four Actions
 // @namespace    https://cyojkoy.github.io/Payment/
-// @version      1.7.9
+// @version      1.7.10
 // @description  在抖音视频操作栏添加一键四连按钮，使用官方 P 快捷键推荐；可按抖音号设置自动分享，并显示点赞、收藏、分享计数中的最小值。
 // @author       Yoko
 // @updateURL    https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js
@@ -336,6 +336,9 @@
     }
   };
 
+  // scripts/douyin-four-actions/version.ts
+  var SCRIPT_VERSION = "1.7.10";
+
   // scripts/douyin-four-actions/src/share-settings.ts
   var SETTINGS_KEY = "yoko-douyin-four-actions-share-ids";
   var HOST_ID = "yoko-douyin-four-actions-settings";
@@ -344,6 +347,8 @@
   var noticeTimer = 0;
   var noticeCheckTimer = 0;
   var nativeNoticeObserver;
+  var fallbackNoticeTimer = 0;
+  var fallbackNotice;
   var nativeNoticePattern = /^(?:收藏成功|已收藏|取消收藏成功|分享成功|已分享|分享失败|发送成功|发送失败)(?:[！!。]|$)/;
   function hideNativeNotice(element, allowLeafFallback = false) {
     const text = element.textContent?.trim() ?? "";
@@ -458,6 +463,7 @@
     <div class="overlay" hidden>
       <form id="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <h2 id="settings-title">四连设置</h2>
+        <p class="script-version">Douyin Four Actions ${SCRIPT_VERSION}</p>
         <label id="recipients-label">自动分享给这些抖音号</label>
         <div class="recipients" role="group" aria-labelledby="recipients-label"></div>
         <button class="add-id" type="button">添加抖音号</button>
@@ -613,20 +619,79 @@
   function showShareNotice(message, cancel, duration = 0) {
     window.clearTimeout(noticeTimer);
     window.clearTimeout(noticeCheckTimer);
-    let notice = presentNotice(message, cancel);
-    noticeCheckTimer = window.setTimeout(() => {
-      if (!notice.isConnected) {
-        notice = presentNotice(message, cancel);
-        return;
+    window.clearTimeout(fallbackNoticeTimer);
+    fallbackNotice?.remove();
+    fallbackNotice = void 0;
+    const deadline = duration ? Date.now() + duration : 0;
+    let notice;
+    const fallback = (error) => {
+      if (notice) hideShareNotice(notice);
+      showFallbackNotice(message, cancel, deadline, error);
+    };
+    try {
+      notice = presentNotice(message, cancel);
+      noticeCheckTimer = window.setTimeout(() => {
+        try {
+          if (!notice?.isConnected) {
+            fallback(new Error("提示节点被页面移除"));
+          } else if (!visibleAtTopRight(notice)) {
+            fallback(new Error("提示被遮挡、裁剪或不在右上角"));
+          }
+        } catch (error) {
+          fallback(error);
+        }
+      }, 300);
+      if (duration) noticeTimer = window.setTimeout(() => {
+        if (notice) hideShareNotice(notice);
+      }, duration);
+    } catch (error) {
+      fallback(error);
+    }
+  }
+  function showFallbackNotice(message, cancel, deadline, error) {
+    console.warn(`[Douyin Four Actions ${SCRIPT_VERSION}] 抽屉不可见，切换独立右上角提示。`, error);
+    window.clearTimeout(fallbackNoticeTimer);
+    fallbackNotice?.remove();
+    try {
+      const notice = document.createElement("div");
+      notice.setAttribute("aria-live", "polite");
+      notice.setAttribute("data-yoko-four-actions-fallback", "");
+      notice.style.cssText = "all:initial!important;display:block!important;position:fixed!important;inset:16px 16px auto auto!important;margin:0!important;z-index:2147483647!important;max-width:calc(100vw - 32px)!important;padding:12px 14px!important;border:1px solid #50515c!important;border-radius:10px!important;background:#24252f!important;color:#fff!important;box-shadow:0 3px 16px #0006!important;font:14px/1.5 system-ui,sans-serif!important;visibility:visible!important;opacity:0!important;transform:translateX(calc(100% + 24px))!important;transition:transform 240ms cubic-bezier(.2,.8,.2,1),opacity 180ms ease!important";
+      const text = document.createElement("span");
+      text.textContent = message;
+      notice.append(text);
+      if (cancel) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "取消分享";
+        button.style.cssText = "margin-left:8px!important;padding:4px 9px!important;border:1px solid #50515c!important;border-radius:8px!important;background:#30313b!important;color:#fff!important;font:inherit!important;cursor:pointer!important";
+        button.addEventListener("click", cancel);
+        notice.append(button);
       }
-      if (!visibleAtTopRight(notice)) {
-        notice.removeAttribute("popover");
-        const host = document.getElementById(HOST_ID);
-        if (getComputedStyle(host).display === "none") host.style.setProperty("display", "contents", "important");
-        notice.style.cssText = "display:block!important;position:fixed!important;inset:16px 16px auto auto!important;margin:0!important;z-index:2147483647!important;transform:none!important;opacity:1!important;visibility:visible!important;background:#24252f;color:#fff;padding:12px 14px";
+      (document.fullscreenElement ?? document.documentElement).append(notice);
+      fallbackNotice = notice;
+      if (typeof notice.showPopover === "function") {
+        notice.setAttribute("popover", "manual");
+        openShareNotice(notice);
       }
-    }, 300);
-    if (duration) noticeTimer = window.setTimeout(() => hideShareNotice(notice), duration);
+      requestAnimationFrame(() => {
+        if (fallbackNotice !== notice) return;
+        notice.style.setProperty("opacity", "1", "important");
+        notice.style.setProperty("transform", "translateX(0)", "important");
+      });
+      if (deadline) {
+        fallbackNoticeTimer = window.setTimeout(() => {
+          notice.style.setProperty("opacity", "0", "important");
+          notice.style.setProperty("transform", "translateX(calc(100% + 24px))", "important");
+          fallbackNoticeTimer = window.setTimeout(() => {
+            notice.remove();
+            if (fallbackNotice === notice) fallbackNotice = void 0;
+          }, 240);
+        }, Math.max(0, deadline - Date.now()));
+      }
+    } catch (fallbackError) {
+      console.error("[Douyin Four Actions] 独立成功提示也无法显示。", fallbackError);
+    }
   }
 
   // scripts/douyin-four-actions/src/auto-share.ts
@@ -1416,13 +1481,19 @@
         button.disabled = false;
         button.removeAttribute("aria-busy");
       }
-      const latestLike = findActions(document)?.like;
-      if (!latestLike || videoIdentity(latestLike) !== currentVideo) return;
+      console.debug(`[Douyin Four Actions ${SCRIPT_VERSION}] 四连操作结束`, {
+        recommendTriggered,
+        shareStatus: result.status,
+        buttonConnected: button.isConnected
+      });
       if (recommendTriggered && result.status === "sent") {
         persistCompletedVideo(currentVideo);
-        markCompleted(button);
         showShareNotice("四连成功", void 0, 1500);
+        const latestLike = findActions(document)?.like;
+        if (latestLike && videoIdentity(latestLike) === currentVideo && button.isConnected) markCompleted(button);
       } else {
+        const latestLike = findActions(document)?.like;
+        if (!latestLike || videoIdentity(latestLike) !== currentVideo) return;
         button.classList.remove(ACTIVE_CLASS);
         button.classList.add(`${BUTTON_CLASS}--partial`);
         button.title = recommendTriggered ? result.message : "推荐未执行：请先退出输入框后重试";
