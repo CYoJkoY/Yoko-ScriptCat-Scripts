@@ -9,6 +9,7 @@ describe("Douyin Four Actions publishing metadata", () => {
   it("points generated metadata to the release artifact", () => {
     const header = renderUserscriptHeader(meta);
 
+    expect(meta.version).toBe("1.7.10");
     expect(meta.updateURL).toBe(
       "https://cdn.jsdelivr.net/gh/CYoJkoY/Yoko-ScriptCat-Scripts@release/douyin-four-actions.user.js",
     );

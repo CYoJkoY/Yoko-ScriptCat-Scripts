@@ -38,7 +38,11 @@
 
 从 1.7.9 起，脚本也会读取点击期间出现又消失的分享回执。黄色图标表示未完全确认，不再发光；确认全部成功后才会点亮粉色图标。
 
-如果浏览器拒绝打开顶层提示、提前关闭提示，或入场动画结束后抽屉仍不可见，脚本会改用固定在右上角的抽屉。页面在入场时移除提示节点也会自动恢复。「四连成功」只显示一次，1.5 秒后收回。重新看到已完成的视频时，只点亮图标，不重复提示。
+从 1.7.10 起，收到完整成功确认后，即使视频操作栏在回调继续前被移除或切换，也会保存原视频的完成状态并显示「四连成功」，不会点亮新的未操作视频。历史视频恢复仍保持静默。
+
+如果浏览器拒绝打开顶层提示、提前关闭提示，或入场动画结束后抽屉仍被遮挡，脚本会将提示切换到设置面板之外的独立右上角层；全屏时放入当前全屏元素，普通页面放在页面根节点，避免被视频区域或页面主体裁剪。该层使用即时播报但不设置原生 toast 会使用的 `role=status`，避免抖音原生提示拦截器把自定义成功抽屉也隐藏。原提示同时收起，始终只有一个提示，收回时间仍从本次成功开始计算，为 1.5 秒。主提示渲染异常或节点被移除也走这一降级路径。
+
+左下角设置内显示实际运行的脚本版本。控制台的 `[Douyin Four Actions 1.7.10] 四连操作结束` 记录推荐是否触发、分享最终状态和按钮是否仍在页面；降级提示会记录遮挡、节点移除或渲染异常的原因，不记录好友身份。若分享状态不是 `sent`，仍不会把未确认发送算作成功。测试使用模拟页面与回执，不向真实好友发送消息。
 
 分享 DOM 兼容依据：[原生悬停入口、新版浮层和逐行分享的公开实测](https://github.com/NEWJO123/dsh-douyin-scroll/blob/650432c2604173246021653ca9a48e1668a9e47d/tools/card-share.mjs)。搜索与好友交互另参考 [aurabot 的原生分享实现](https://github.com/aureth-labs/dsh-aurabot-qq-mods/blob/c3087bf9ac7f42685e87655839d2eb48aaf694ad/modules/douyin/lib/site.mjs)：该实现使用面板内「搜索」输入框、按行内 `sec_uid` 校验，并识别发送后的「捎句话」状态；本脚本按配置抖音号解析身份，必要时用昵称过滤面板，始终以行内账号身份完成匹配。账号资料接口参考 [F2 的 Douyin API 定义](https://github.com/Johnserf-Seed/f2/blob/main/f2/apps/douyin/api.py)。这些资料和回归测试不代表已在你的登录会话中完成实际发送验证。
 
@@ -48,7 +52,7 @@
 
 在 ScriptCat 中安装已发布的 [release 产物](https://raw.githubusercontent.com/CYoJkoY/Yoko-ScriptCat-Scripts/release/douyin-four-actions.user.js)（本仓库构建出的 `dist/douyin-four-actions.user.js` 内容相同，但 `dist/` 不入库），然后打开 `https://www.douyin.com/` 并进入带有完整操作栏的视频。
 
-脚本的 `@updateURL` 与 `@downloadURL` 都指向 `release` 分支根目录的产物，由 CI 在 `main` 变更后自动重建并推送；ScriptCat 因此能自动获取新版本。国内网络可用 `https://ghfast.top/https://raw.githubusercontent.com/CYoJkoY/Yoko-ScriptCat-Scripts/release/douyin-four-actions.user.js` 加速下载。
+脚本的 `@updateURL` 与 `@downloadURL` 都指向 `release` 分支生成的同一脚本：更新检查使用 jsDelivr CDN，安装下载使用既有的国内加速地址。CI 在 `main` 更新后自动重建并推送产物。旧版更新源可能仍有缓存，建议从安装链接覆盖安装一次，并核对设置内版本。无法连接自动更新源时，可用下载地址手动更新。
 
 脚本在当前浏览器最多保存最近四连成功的 1,000 个视频。重复四连只更新完成时间，超出上限时自动删除最早的记录。旧版记录没有时间，清理时优先淘汰，旧记录之间不区分先后。
 

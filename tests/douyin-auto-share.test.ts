@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { autoShare } from "../scripts/douyin-four-actions/src/auto-share";
 import { ensureShareSettings, readShareIds, showShareNotice } from "../scripts/douyin-four-actions/src/share-settings";
 import { findSharePanel } from "../scripts/douyin-four-actions/src/share-panel";
@@ -24,10 +24,24 @@ beforeEach(() => {
 
 afterEach(() => {
   controller.abort();
+  document.querySelector("[data-yoko-four-actions-fallback]")?.remove();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+function mockVisibleNotice(notice: HTMLElement): void {
+  vi.spyOn(notice, "getBoundingClientRect").mockReturnValue(new DOMRect(innerWidth - 356, 16, 340, 90));
+  const original = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+  Object.defineProperty(document, "elementFromPoint", {
+    configurable: true,
+    value: () => document.getElementById("yoko-douyin-four-actions-settings"),
+  });
+  onTestFinished(() => {
+    if (original) Object.defineProperty(document, "elementFromPoint", original);
+    else Reflect.deleteProperty(document, "elementFromPoint");
+  });
+}
 
 function fixture(ids = ["unique_88"], feedback = "分享成功") {
   const share = document.createElement("button");
@@ -82,6 +96,7 @@ describe("background native sharing", () => {
 
   it("does not let an old result hide a new operation", async () => {
     const notice = ensureShareSettings().querySelector<HTMLElement>(".notice")!;
+    mockVisibleNotice(notice);
     showShareNotice("完成", undefined, 2000);
     await vi.advanceTimersByTimeAsync(2000);
     expect(notice.classList.contains("visible")).toBe(false);
@@ -95,6 +110,7 @@ describe("background native sharing", () => {
   it("reopens the single success drawer after dismissal and retracts 1500 ms after the latest success", async () => {
     const root = ensureShareSettings();
     const notice = root.querySelector<HTMLElement>(".notice")!;
+    mockVisibleNotice(notice);
     showShareNotice("四连成功", undefined, 1500);
     root.querySelector<HTMLButtonElement>(".dismiss")!.click();
     expect(notice.getAttribute("aria-hidden")).toBe("true");
@@ -106,6 +122,35 @@ describe("background native sharing", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(notice.classList.contains("visible")).toBe(false);
     expect(notice.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("shows a single retracting fallback drawer when the primary host cannot attach", async () => {
+    const append = vi.spyOn(document.body, "append").mockImplementation((...nodes) => {
+      if (nodes.some((node) => node instanceof HTMLElement && node.id === "yoko-douyin-four-actions-settings")) {
+        throw new DOMException("Host attachment blocked", "NotSupportedError");
+      }
+      Element.prototype.append.apply(document.body, nodes);
+    });
+    const error = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    expect(() => showShareNotice("四连成功", undefined, 1500)).not.toThrow();
+    const notice = document.querySelector<HTMLElement>("[data-yoko-four-actions-fallback]")!;
+    expect(notice.textContent).toBe("四连成功");
+    expect(notice.style.position).toBe("fixed");
+    expect(notice.hasAttribute("role")).toBe(false);
+    expect(notice.hasAttribute("data-yoko-native-notice")).toBe(false);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("切换独立右上角提示。"), expect.any(DOMException));
+    showShareNotice("四连成功", undefined, 1500);
+    expect(document.querySelectorAll("[data-yoko-four-actions-fallback]")).toHaveLength(1);
+    const latestNotice = document.querySelector<HTMLElement>("[data-yoko-four-actions-fallback]")!;
+    expect(latestNotice).not.toBe(notice);
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(latestNotice.style.transform).toBe("translateX(0)");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(latestNotice.style.transform).toContain("translateX(calc(100% + 24px))");
+    await vi.advanceTimersByTimeAsync(240);
+    expect(document.querySelector("[data-yoko-four-actions-fallback]")).toBeNull();
+    append.mockRestore();
   });
 
   it.each(["throws", "is canceled"])("falls back to the fixed drawer when opening a popover %s", async (mode) => {
@@ -162,7 +207,8 @@ describe("background native sharing", () => {
     document.getElementById("yoko-douyin-four-actions-settings")!.remove();
     await vi.advanceTimersByTimeAsync(350);
     const root = ensureShareSettings();
-    expect(root.querySelector(".notice.visible [role=status]")?.textContent).toBe("四连成功");
+    expect(document.querySelector("[data-yoko-four-actions-fallback]")?.textContent).toBe("四连成功");
+    expect(root.querySelector(".notice.visible")).toBeNull();
     root.querySelector<HTMLButtonElement>(".dismiss")!.click();
     await vi.advanceTimersByTimeAsync(1500);
     expect(root.querySelector(".notice.visible")).toBeNull();
@@ -175,11 +221,41 @@ describe("background native sharing", () => {
     vi.spyOn(notice, "getBoundingClientRect").mockReturnValue(new DOMRect(innerWidth, 16, 340, 90));
     showShareNotice("四连成功", undefined, 1500);
     await vi.advanceTimersByTimeAsync(300);
-    expect(notice.style.transform).toBe("none");
-    expect(notice.style.position).toBe("fixed");
-    await vi.advanceTimersByTimeAsync(1200);
+    const fallback = document.querySelector<HTMLElement>("[data-yoko-four-actions-fallback]")!;
+    expect(fallback.textContent).toBe("四连成功");
+    expect(fallback.parentElement).toBe(document.documentElement);
+    expect(fallback.style.position).toBe("fixed");
+    expect(notice.getAttribute("aria-hidden")).toBe("true");
+    await vi.advanceTimersByTimeAsync(1199);
+    expect(fallback.style.opacity).toBe("1");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fallback.style.opacity).toBe("0");
+    await vi.advanceTimersByTimeAsync(240);
+    expect(fallback.isConnected).toBe(false);
     expect(notice.hasAttribute("style")).toBe(false);
     expect(root.querySelector(".notice.visible")).toBeNull();
+  });
+
+  it("places the fallback inside the fullscreen element and reports its installed version", async () => {
+    const fullscreen = document.createElement("section");
+    document.body.append(fullscreen);
+    const original = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, value: fullscreen });
+    onTestFinished(() => {
+      if (original) Object.defineProperty(document, "fullscreenElement", original);
+      else Reflect.deleteProperty(document, "fullscreenElement");
+    });
+    const root = ensureShareSettings();
+    expect(root.querySelector(".script-version")?.textContent).toBe("Douyin Four Actions 1.7.10");
+    showShareNotice("四连成功", undefined, 1500);
+    await vi.advanceTimersByTimeAsync(300);
+    const fallback = fullscreen.querySelector<HTMLElement>("[data-yoko-four-actions-fallback]");
+    expect(fallback?.textContent).toBe("四连成功");
+    expect(fallback?.hasAttribute("data-yoko-native-notice")).toBe(false);
+    expect(fallback?.style.visibility).toBe("visible");
+    expect(root.querySelector(".notice.visible")).toBeNull();
+    await vi.advanceTimersByTimeAsync(1440);
+    expect(fullscreen.querySelector("[data-yoko-four-actions-fallback]")).toBeNull();
   });
 
   it.each([
